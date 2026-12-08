@@ -19,21 +19,12 @@ Flask-JWT-Extended==4.7.4
 Flask-Limiter==4.1.1
 Flask-Mail==0.10.0
 Flask-SQLAlchemy==3.1.1
-google-ai-generativelanguage==0.6.15
-google-api-core==2.31.0
-google-api-python-client==2.197.0
 google-auth==2.53.0
-google-auth-httplib2==0.4.0
 google-genai==2.8.0
-google-generativeai==0.8.6
-googleapis-common-protos==1.75.0
 greenlet==3.5.1
-grpcio==1.81.0
-grpcio-status==1.71.2
 gunicorn==26.0.0
 h11==0.16.0
 httpcore==1.0.9
-httplib2==0.32.0
 httpx==0.28.1
 idna==3.16
 itsdangerous==2.2.0
@@ -44,8 +35,6 @@ MarkupSafe==3.0.3
 openai==2.41.0
 ordered-set==4.1.0
 packaging==26.2
-proto-plus==1.28.0
-protobuf==5.29.6
 pyasn1==0.6.4
 pyasn1_modules==0.4.2
 pycparser==3.0
@@ -53,7 +42,6 @@ pydantic==2.13.4
 pydantic_core==2.46.4
 PyJWT==2.13.0
 PyMySQL==1.2.0
-pyparsing==3.3.2
 python-dotenv==1.2.2
 requests==2.34.2
 redis==6.4.0
@@ -65,7 +53,6 @@ tenacity==9.1.4
 tqdm==4.67.3
 typing-inspection==0.4.2
 typing_extensions==4.15.0
-uritemplate==4.2.0
 urllib3==2.7.0
 websockets==16.0
 Werkzeug==3.1.8
