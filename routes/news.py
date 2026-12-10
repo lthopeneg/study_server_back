@@ -5,7 +5,7 @@ from flask_jwt_extended import get_jwt_identity, jwt_required
 from sqlalchemy import case, func
 from extensions import db
 from models import SecurityNews, DailyMainNews, User, UserNewsBookmark
-from news_persistence import save_daily_main_news
+from news_persistence import MANUAL_SELECTION_REASON, save_daily_main_news
 from services.news_ai import NewsSourceValidationError, write_news_article
 from extensions import limiter
 from audit import record_audit_event
@@ -144,19 +144,28 @@ def get_ai_news_history():
 
 @news_bp.route('/daily-main', methods=['GET'])
 def get_daily_main_news():
+    raw_news_id = request.args.get('id')
+    news_id = None
+    if raw_news_id is not None:
+        news_id = parse_positive_int_arg('id', None)
+        if news_id is None:
+            return jsonify({
+                "status": "error",
+                "message": "id는 1 이상의 정수여야 합니다."
+            }), 400
+
     try:
-        news_id = request.args.get('id', type=int)
-        if news_id:
+        if news_id is not None:
             news = db.session.get(DailyMainNews, news_id)
         else:
             news = DailyMainNews.query.order_by(DailyMainNews.id.desc()).first()
-            
+
         if not news:
             return jsonify({"status": "success", "data": None}), 200
-            
+
         return jsonify({"status": "success", "data": {
-            "id": news.id, "title": news.title, "content_md": news.content_md, 
-            "original_url": news.original_url, "selection_reason": news.selection_reason, 
+            "id": news.id, "title": news.title, "content_md": news.content_md,
+            "original_url": news.original_url, "selection_reason": news.selection_reason,
             "created_at": news.created_at.strftime("%Y-%m-%d %H:%M:%S")
         }}), 200
     except Exception:
@@ -211,7 +220,7 @@ def generate_ai_article_from_news(news_id):
             'title': title,
             'content_md': content,
             'original_url': url,
-            'selection_reason': '관리자가 전체 뉴스 목록에서 직접 선택한 기사입니다.',
+            'selection_reason': MANUAL_SELECTION_REASON,
         }, log=current_app.logger.info)
         if not created:
             return jsonify({

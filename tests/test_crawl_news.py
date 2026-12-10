@@ -225,6 +225,19 @@ class CrawlNewsTests(unittest.TestCase):
         )
         self.assertNotIn("기사 본문", repr(normalized))
 
+    def test_parses_full_iso_and_date_only_boannews_dates(self):
+        published_at, published_date = crawl_news.parse_boannews_published_at(
+            "2026-08-23 14:25", date(2026, 8, 24)
+        )
+        self.assertEqual(published_at.isoformat(), "2026-08-23T14:25:00+09:00")
+        self.assertEqual(published_date, date(2026, 8, 23))
+
+        date_only_at, date_only_date = crawl_news.parse_boannews_published_at(
+            "08-23", date(2026, 8, 24)
+        )
+        self.assertEqual(date_only_at.isoformat(), "2026-08-23T00:00:00+09:00")
+        self.assertEqual(date_only_date, date(2026, 8, 23))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -72,6 +72,7 @@ class NewsBookmarkApiTestCase(unittest.TestCase):
         data = response.get_json()['data']
         self.assertEqual(data['source'], 'AI 메인 뉴스')
         self.assertEqual(data['url'], 'https://example.com/ai')
+        self.assertEqual(data['ai_article_id'], 20)
 
         listing = self.client.get('/api/user/news-bookmarks', headers=self.headers())
         self.assertEqual(listing.get_json()['data'][0]['ai_article_id'], 20)
@@ -82,9 +83,10 @@ class NewsBookmarkApiTestCase(unittest.TestCase):
             original_url='https://example.com/security', created_at=datetime(2026, 9, 15),
         ))
         db.session.commit()
-        self.client.post('/api/user/news-bookmarks', json={
+        created = self.client.post('/api/user/news-bookmarks', json={
             'item_type': 'security_news', 'news_id': 10,
         }, headers=self.headers())
+        self.assertEqual(created.get_json()['data']['ai_article_id'], 21)
 
         listing = self.client.get('/api/user/news-bookmarks', headers=self.headers())
 

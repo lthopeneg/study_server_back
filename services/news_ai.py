@@ -54,41 +54,51 @@ def validate_connected_peer(response):
 def fetch_article_body(url):
     current_url = url
     response = None
-    for _ in range(4):
-        validate_public_news_url(current_url)
-        response = requests.get(
-            current_url,
-            headers={'User-Agent': 'Mozilla/5.0 (compatible; SecureCodeSpace/1.0)'},
-            timeout=10,
-            allow_redirects=False,
-            stream=True,
-        )
-        validate_connected_peer(response)
-        if response.is_redirect or response.is_permanent_redirect:
-            location = response.headers.get('Location')
-            if not location:
-                raise NewsSourceValidationError('기사 원문 이동 주소가 올바르지 않습니다.')
-            current_url = urljoin(current_url, location)
-            continue
-        break
-    if response is None or response.is_redirect or response.is_permanent_redirect:
-        raise NewsSourceValidationError('기사 원문 이동 횟수가 너무 많습니다.')
-    response.raise_for_status()
-    content_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
-    if content_type not in ALLOWED_ARTICLE_CONTENT_TYPES:
-        raise NewsSourceValidationError('HTML 형식의 기사 원문만 가져올 수 있습니다.')
-    declared_length = response.headers.get('Content-Length')
-    if declared_length and int(declared_length) > MAX_ARTICLE_RESPONSE_BYTES:
-        raise NewsSourceValidationError('기사 원문 응답 크기가 너무 큽니다.')
-    chunks = []
-    received = 0
-    for chunk in response.iter_content(chunk_size=16 * 1024):
-        if not chunk:
-            continue
-        received += len(chunk)
-        if received > MAX_ARTICLE_RESPONSE_BYTES:
-            raise NewsSourceValidationError('기사 원문 응답 크기가 너무 큽니다.')
-        chunks.append(chunk)
+    try:
+        for _ in range(4):
+            validate_public_news_url(current_url)
+            response = requests.get(
+                current_url,
+                headers={'User-Agent': 'Mozilla/5.0 (compatible; SecureCodeSpace/1.0)'},
+                timeout=10,
+                allow_redirects=False,
+                stream=True,
+            )
+            validate_connected_peer(response)
+            if response.is_redirect or response.is_permanent_redirect:
+                location = response.headers.get('Location')
+                response.close()
+                response = None
+                if not location:
+                    raise NewsSourceValidationError('기사 원문 이동 주소가 올바르지 않습니다.')
+                current_url = urljoin(current_url, location)
+                continue
+            break
+        if response is None or response.is_redirect or response.is_permanent_redirect:
+            raise NewsSourceValidationError('기사 원문 이동 횟수가 너무 많습니다.')
+        response.raise_for_status()
+        content_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+        if content_type not in ALLOWED_ARTICLE_CONTENT_TYPES:
+            raise NewsSourceValidationError('HTML 형식의 기사 원문만 가져올 수 있습니다.')
+        declared_length = response.headers.get('Content-Length')
+        if declared_length:
+            try:
+                if int(declared_length.strip()) > MAX_ARTICLE_RESPONSE_BYTES:
+                    raise NewsSourceValidationError('기사 원문 응답 크기가 너무 큽니다.')
+            except ValueError:
+                pass
+        chunks = []
+        received = 0
+        for chunk in response.iter_content(chunk_size=16 * 1024):
+            if not chunk:
+                continue
+            received += len(chunk)
+            if received > MAX_ARTICLE_RESPONSE_BYTES:
+                raise NewsSourceValidationError('기사 원문 응답 크기가 너무 큽니다.')
+            chunks.append(chunk)
+    finally:
+        if response is not None:
+            response.close()
     soup = BeautifulSoup(b''.join(chunks), 'html.parser')
     paragraphs = [
         paragraph.get_text(' ', strip=True)

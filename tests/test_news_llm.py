@@ -2,7 +2,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from services.news_llm import call_news_llm
+from google.genai import types
+
+from services.news_llm import GEMINI_MODEL, OPENAI_MODEL, call_news_llm
 
 
 def gemini_response(text):
@@ -34,6 +36,13 @@ class NewsLlmTests(unittest.TestCase):
             result = call_news_llm('prompt')
 
         self.assertEqual(result, 'Gemini 결과')
+        gemini_call = self.gemini_client.return_value.models.generate_content.call_args
+        self.assertEqual(gemini_call.kwargs['model'], GEMINI_MODEL)
+        self.assertEqual(gemini_call.kwargs['model'], 'gemini-4-hydrogen')
+        self.assertEqual(
+            gemini_call.kwargs['config'].thinking_config.thinking_level,
+            types.ThinkingLevel.LOW,
+        )
         openai_client.assert_not_called()
         self.gemini_client.return_value.__exit__.assert_called_once()
 
@@ -59,6 +68,9 @@ class NewsLlmTests(unittest.TestCase):
         )
         self.assertEqual(gemini_config.response_mime_type, 'application/json')
         openai_call = openai_client.return_value.chat.completions.create.call_args
+        self.assertEqual(openai_call.kwargs['model'], OPENAI_MODEL)
+        self.assertEqual(openai_call.kwargs['model'], 'gpt-6-luna')
+        self.assertEqual(openai_call.kwargs['reasoning_effort'], 'low')
         self.assertEqual(
             openai_call.kwargs['response_format'], {'type': 'json_object'}
         )
@@ -74,7 +86,42 @@ class NewsLlmTests(unittest.TestCase):
             result = call_news_llm('prompt')
 
         self.assertEqual(result, 'OpenAI 결과')
+        openai_call = openai_client.return_value.chat.completions.create.call_args
+        self.assertEqual(openai_call.kwargs['model'], 'gpt-6-luna')
+        self.assertEqual(openai_call.kwargs['reasoning_effort'], 'low')
+        self.assertNotIn('response_format', openai_call.kwargs)
         self.gemini_client.assert_not_called()
+
+    @patch('services.news_llm.OpenAI')
+    def test_allows_model_override_via_env(self, openai_client):
+        self.gemini_client.return_value.models.generate_content.side_effect = RuntimeError(
+            'unavailable'
+        )
+        openai_client.return_value.chat.completions.create.return_value = (
+            openai_response('백업 결과')
+        )
+
+        with patch.dict(
+            'os.environ',
+            {
+                'GEMINI_API_KEY': 'gemini',
+                'OPENAI_API_KEY': 'openai',
+                'NEWS_GEMINI_MODEL': 'gemini-3.8-flash',
+                'NEWS_OPENAI_MODEL': 'gpt-5.6-luna',
+            },
+            clear=True,
+        ):
+            result = call_news_llm('prompt')
+
+        self.assertEqual(result, '백업 결과')
+        self.assertEqual(
+            self.gemini_client.return_value.models.generate_content.call_args.kwargs['model'],
+            'gemini-3.8-flash',
+        )
+        self.assertEqual(
+            openai_client.return_value.chat.completions.create.call_args.kwargs['model'],
+            'gpt-5.6-luna',
+        )
 
     def test_rejects_missing_api_keys(self):
         with patch.dict('os.environ', {}, clear=True):
