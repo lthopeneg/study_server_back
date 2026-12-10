@@ -7,8 +7,10 @@ from google.genai import types
 from openai import OpenAI
 
 
-GEMINI_MODEL = 'gemini-2.5-flash'
-OPENAI_MODEL = 'gpt-4o-mini'
+GEMINI_MODEL = 'gemini-4-hydrogen'
+GEMINI_THINKING_LEVEL = 'LOW'
+OPENAI_MODEL = 'gpt-6-luna'
+OPENAI_REASONING_EFFORT = 'low'
 AI_REQUEST_TIMEOUT_SECONDS = 20
 
 
@@ -19,21 +21,25 @@ def call_news_llm(prompt, *, is_json=False, log=None):
     if not gemini_key and not openai_key:
         raise RuntimeError('AI 뉴스 생성 API 키가 설정되어 있지 않습니다.')
 
+    gemini_model = (os.getenv('NEWS_GEMINI_MODEL') or GEMINI_MODEL).strip()
+    openai_model = (os.getenv('NEWS_OPENAI_MODEL') or OPENAI_MODEL).strip()
+
     if gemini_key:
         try:
             if log:
-                log('   [안내] Gemini API 호출 시도 중...')
-            config = None
-            if is_json:
-                config = types.GenerateContentConfig(
-                    response_mime_type='application/json'
+                log(f'   [안내] Gemini({gemini_model}) API 호출 시도 중...')
+            config_kwargs = {
+                'thinking_config': types.ThinkingConfig(
+                    thinking_level=GEMINI_THINKING_LEVEL
                 )
-            request_options = {
-                'model': GEMINI_MODEL,
-                'contents': prompt,
             }
-            if config is not None:
-                request_options['config'] = config
+            if is_json:
+                config_kwargs['response_mime_type'] = 'application/json'
+            request_options = {
+                'model': gemini_model,
+                'contents': prompt,
+                'config': types.GenerateContentConfig(**config_kwargs),
+            }
             with genai.Client(
                 api_key=gemini_key,
                 http_options={'timeout': AI_REQUEST_TIMEOUT_SECONDS * 1_000},
@@ -49,17 +55,20 @@ def call_news_llm(prompt, *, is_json=False, log=None):
                 raise RuntimeError('AI 뉴스 생성에 실패했습니다.') from error
 
     if log:
-        log(f'   -> OpenAI({OPENAI_MODEL})로 백업 호출 시도 중...')
+        log(f'   -> OpenAI({openai_model})로 백업 호출 시도 중...')
     try:
+        completion_kwargs = {
+            'model': openai_model,
+            'messages': [{'role': 'user', 'content': prompt}],
+            'reasoning_effort': OPENAI_REASONING_EFFORT,
+        }
+        if is_json:
+            completion_kwargs['response_format'] = {'type': 'json_object'}
         response = OpenAI(
             api_key=openai_key,
             timeout=AI_REQUEST_TIMEOUT_SECONDS,
             max_retries=0,
-        ).chat.completions.create(
-            model=OPENAI_MODEL,
-            messages=[{'role': 'user', 'content': prompt}],
-            response_format={'type': 'json_object'} if is_json else None,
-        )
+        ).chat.completions.create(**completion_kwargs)
         content = response.choices[0].message.content
         if not content or not content.strip():
             raise RuntimeError('AI가 기사 응답을 생성하지 않았습니다.')

@@ -227,6 +227,18 @@ def get_news_bookmarks():
     })
 
 
+def get_ai_article_id_for_url(url):
+    if not url:
+        return None
+    article = (
+        DailyMainNews.query
+        .filter_by(original_url=url)
+        .order_by(DailyMainNews.id.desc())
+        .first()
+    )
+    return article.id if article else None
+
+
 @user_bp.route('/news-bookmarks', methods=['POST'])
 @jwt_required()
 def create_news_bookmark():
@@ -243,7 +255,8 @@ def create_news_bookmark():
         user_id=user.id, item_type=item_type, news_id=news_id,
     ).first()
     if existing:
-        return jsonify({'status': 'success', 'data': serialize_news_bookmark(existing)}), 200
+        ai_article_id = get_ai_article_id_for_url(existing.url)
+        return jsonify({'status': 'success', 'data': serialize_news_bookmark(existing, ai_article_id)}), 200
 
     if item_type == 'security_news':
         news = db.session.get(SecurityNews, news_id)
@@ -280,8 +293,10 @@ def create_news_bookmark():
         ).first()
         if not bookmark:
             raise
-        return jsonify({'status': 'success', 'data': serialize_news_bookmark(bookmark)}), 200
-    return jsonify({'status': 'success', 'data': serialize_news_bookmark(bookmark)}), 201
+        ai_article_id = get_ai_article_id_for_url(bookmark.url)
+        return jsonify({'status': 'success', 'data': serialize_news_bookmark(bookmark, ai_article_id)}), 200
+    ai_article_id = news_id if item_type == 'daily_main' else get_ai_article_id_for_url(bookmark.url)
+    return jsonify({'status': 'success', 'data': serialize_news_bookmark(bookmark, ai_article_id)}), 201
 
 
 @user_bp.route('/news-bookmarks/<int:bookmark_id>', methods=['DELETE'])

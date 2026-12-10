@@ -185,6 +185,37 @@ def parse_boannews_list_date(value, reference_date):
     return parsed
 
 
+def parse_boannews_published_at(raw_date, reference_date):
+    text = str(raw_date or "").strip()
+    published_date = parse_boannews_list_date(text, reference_date)
+    try:
+        parsed_dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed_dt.tzinfo is None:
+            parsed_dt = parsed_dt.replace(tzinfo=KST)
+        else:
+            parsed_dt = parsed_dt.astimezone(KST)
+        return parsed_dt, parsed_dt.date()
+    except ValueError:
+        pass
+
+    time_match = re.search(r"(\d{2}):(\d{2})(?::(\d{2}))?", text)
+    if time_match:
+        hour, minute = int(time_match.group(1)), int(time_match.group(2))
+        second = int(time_match.group(3) or 0)
+    else:
+        hour, minute, second = 0, 0, 0
+    published_at = datetime(
+        published_date.year,
+        published_date.month,
+        published_date.day,
+        hour,
+        minute,
+        second,
+        tzinfo=KST,
+    )
+    return published_at, published_date
+
+
 def normalize_boannews_item(item, reference_date):
     link_element = item.select_one("h2.altlist-subject a")
     info_elements = item.select(".altlist-info-item")
@@ -204,10 +235,7 @@ def normalize_boannews_item(item, reference_date):
         return None
 
     raw_date = info_elements[-1].get_text(" ", strip=True)
-    published_date = parse_boannews_list_date(raw_date, reference_date)
-    published_at = datetime.strptime(
-        f"{published_date.year}-{raw_date}", "%Y-%m-%d %H:%M"
-    ).replace(tzinfo=KST)
+    published_at, published_date = parse_boannews_published_at(raw_date, reference_date)
     return title[:500], link, published_at.isoformat(), published_date
 
 
@@ -218,10 +246,7 @@ def normalize_boannews_json_item(item, reference_date):
     if not article_id.isdigit() or not title or not raw_date:
         return None
 
-    published_date = parse_boannews_list_date(raw_date, reference_date)
-    published_at = datetime.strptime(
-        f"{published_date.year}-{raw_date}", "%Y-%m-%d %H:%M"
-    ).replace(tzinfo=KST)
+    published_at, published_date = parse_boannews_published_at(raw_date, reference_date)
     link = f"https://www.boannews.com/news/articleView.html?idxno={article_id}"
     return title[:500], link, published_at.isoformat(), published_date
 

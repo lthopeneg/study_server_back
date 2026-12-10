@@ -72,6 +72,19 @@ class NewsPersistenceTests(unittest.TestCase):
         self.db.session.rollback.assert_called_once()
         self.db.session.remove.assert_called_once()
 
+    def test_truncates_overlong_title_without_mutating_input(self):
+        FakeArticle.query.filter_by.return_value.first.return_value = None
+        long_title = "보안" * 200
+        payload = {**self.article_data, "title": long_title}
+
+        article, created = save_daily_main_news(
+            self.db, FakeArticle, payload, log=lambda _: None
+        )
+
+        self.assertTrue(created)
+        self.assertLessEqual(len(article.title), 255)
+        self.assertEqual(payload["title"], long_title)
+
 
 if __name__ == "__main__":
     unittest.main()

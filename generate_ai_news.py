@@ -2,45 +2,76 @@ import json
 import sys
 from datetime import datetime, date
 from pathlib import Path
-import requests
-from bs4 import BeautifulSoup
 import time
-from app import app
+from sqlalchemy import or_
 from extensions import db
 from models import SecurityNews, DailyMainNews
-from news_persistence import save_daily_main_news
+from news_persistence import MANUAL_SELECTION_REASON, save_daily_main_news
+from services.news_ai import NewsSourceValidationError, fetch_article_body
 from services.news_llm import call_news_llm
 
 PROMPT_DIR = Path(__file__).resolve().parent / "News_prompt"
+MAX_PENDING_NEWS = 200
 
-def fetch_pending_news():
-    """마지막 AI 기사 생성 이후 수집되어 아직 처리되지 않은 뉴스를 가져옵니다."""
-    latest_ai_news = DailyMainNews.query.order_by(DailyMainNews.created_at.desc()).first()
+
+def _auto_daily_news_filter():
+    return or_(
+        DailyMainNews.selection_reason.is_(None),
+        DailyMainNews.selection_reason != MANUAL_SELECTION_REASON,
+    )
+
+
+def has_today_auto_news(today=None):
+    target_date = today or date.today()
+    return (
+        DailyMainNews.query
+        .filter(_auto_daily_news_filter())
+        .filter(db.func.date(DailyMainNews.created_at) == target_date)
+        .first()
+        is not None
+    )
+
+
+def fetch_pending_news(limit=MAX_PENDING_NEWS):
+    """마지막 자동 AI 기사 생성 이후 수집되어 아직 AI 기사로 작성되지 않은 뉴스를 가져옵니다."""
+    latest_auto_news = (
+        DailyMainNews.query
+        .filter(_auto_daily_news_filter())
+        .order_by(DailyMainNews.created_at.desc(), DailyMainNews.id.desc())
+        .first()
+    )
     query = SecurityNews.query
-    if latest_ai_news and latest_ai_news.created_at:
-        query = query.filter(SecurityNews.created_at > latest_ai_news.created_at)
-    news_list = query.order_by(SecurityNews.created_at.asc(), SecurityNews.id.asc()).all()
-    return [{"id": n.id, "title": n.title, "link": n.link} for n in news_list]
+    if latest_auto_news and latest_auto_news.created_at:
+        query = query.filter(SecurityNews.created_at > latest_auto_news.created_at)
+    existing_urls = db.session.query(DailyMainNews.original_url)
+    query = query.filter(~SecurityNews.link.in_(existing_urls))
+    recent_news = (
+        query.order_by(SecurityNews.created_at.desc(), SecurityNews.id.desc())
+        .limit(limit)
+        .all()
+    )
+    recent_news.reverse()
+    return [{"id": n.id, "title": n.title, "link": n.link} for n in recent_news]
+
 
 def scrape_article_body(url):
-    """선택된 뉴스 링크로 들어가서 기사 '본문'만 긁어옵니다."""
+    """공개 주소·리다이렉트·응답 크기 검증을 거쳐 기사 본문만 추출합니다."""
     try:
-        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
-        response = requests.get(url, headers=headers, timeout=10)
-        response.raise_for_status()
-        soup = BeautifulSoup(response.content, 'html.parser')
-        paragraphs = soup.find_all('p')
-        body_text = "\n".join([p.get_text(strip=True) for p in paragraphs if len(p.get_text(strip=True)) > 20])
-        return body_text[:5000] 
+        return fetch_article_body(url)
+    except NewsSourceValidationError as e:
+        print(f"스크래핑 검증 제외 ({url}): {e}")
+        return ""
     except Exception as e:
-        print(f"스크래핑 에러 ({url}): {e}")
+        print(f"스크래핑 에러 ({url}): {type(e).__name__}")
         return ""
 
+
 def generate_ai_news():
+    from app import app
+
     with app.app_context():
         today = date.today()
-        existing = DailyMainNews.query.filter(db.func.date(DailyMainNews.created_at) == today).first()
-        if existing:
+        if has_today_auto_news(today):
             print(f"[{datetime.now()}] 오늘의 AI 메인 뉴스가 이미 작성되어 있습니다.")
             return
 
