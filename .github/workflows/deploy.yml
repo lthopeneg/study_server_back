@@ -88,7 +88,7 @@ jobs:
             # 연구 노트와 Git에서 관리하는 실습 문제를 읽기 전용으로 마운트합니다.
             docker run -d --network study-network \
               --restart unless-stopped \
-              -v /home/ubuntu/research_note:/home/ubuntu/research_note \
+              -v /home/ubuntu/research_note:/home/ubuntu/research_note:ro \
               -v /home/ubuntu/practice_problems:/data/practice_problems:ro \
               -v /home/ubuntu/study-backups:/backups \
               -e DB_USER=${{ secrets.DB_USER }} \

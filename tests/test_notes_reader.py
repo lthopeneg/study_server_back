@@ -111,6 +111,18 @@ class NotesReaderTests(unittest.TestCase):
             self.skipTest("symlinks are unavailable")
         self.assertEqual(self.client.get("/api/notes/resources/summary", headers=self.headers("admin")).status_code, 404)
 
+    def test_strips_utf8_bom_from_notes_and_resources(self):
+        (self.root / "Notes" / "04_bom_노트.txt").write_bytes("\ufeff# BOM 노트".encode("utf-8"))
+        (self.root / "Reports" / "executive_summary.md").write_bytes("\ufeff# BOM 요약".encode("utf-8"))
+
+        note_res = self.client.get("/api/notes/content", query_string={"name": "04_bom_노트.txt"}, headers=self.headers("admin"))
+        self.assertEqual(note_res.status_code, 200)
+        self.assertEqual(note_res.json["content"], "# BOM 노트")
+
+        summary_res = self.client.get("/api/notes/resources/summary", headers=self.headers("admin"))
+        self.assertEqual(summary_res.status_code, 200)
+        self.assertEqual(summary_res.json["content"], "# BOM 요약")
+
 
 if __name__ == "__main__":
     unittest.main()
