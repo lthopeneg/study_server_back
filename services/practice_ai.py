@@ -66,7 +66,7 @@ def _memory_buffer_rules(language):
 
 def _research_root():
     if os.name == 'nt':
-        default = r'C:\Users\user\Desktop\97_연구_노트'
+        default = str(Path(__file__).resolve().parents[2] / 'research_note')
     else:
         default = '/home/ubuntu/research_note'
     return Path(os.getenv('RESEARCH_NOTES_PATH', default)).resolve()
@@ -80,12 +80,12 @@ def collect_research_context(major_topic, minor_topic, scope):
     keywords = [major_topic.casefold(), minor_topic.casefold()]
     candidates = []
     for path in root.rglob('*'):
-        if not path.is_file() or path.suffix.lower() not in TEXT_EXTENSIONS:
+        if '.git' in path.parts or not path.is_file() or path.suffix.lower() not in TEXT_EXTENSIONS:
             continue
         try:
             if path.stat().st_size > MAX_REFERENCE_FILE_BYTES:
                 continue
-            content = path.read_text(encoding='utf-8')
+            content = path.read_text(encoding='utf-8-sig')
         except (OSError, UnicodeError):
             continue
         relative = path.relative_to(root).as_posix()

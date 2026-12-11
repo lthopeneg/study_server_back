@@ -88,7 +88,7 @@ def get_note_content():
         return jsonify({"code": "NOTE_NOT_FOUND", "msg": "연구 노트를 찾을 수 없습니다."}), 404
 
     try:
-        with note_path.open("r", encoding="utf-8") as note_file:
+        with note_path.open("r", encoding="utf-8-sig") as note_file:
             content = note_file.read(MAX_NOTE_BYTES + 1)
     except (OSError, UnicodeError):
         return jsonify({"code": "NOTE_UNREADABLE", "msg": "연구 노트를 읽을 수 없습니다."}), 500
@@ -118,7 +118,7 @@ def get_research_resource(resource_id):
             raise FileNotFoundError
         if candidate.stat().st_size > MAX_NOTE_BYTES:
             return jsonify({"code": "RESOURCE_TOO_LARGE", "msg": "연구 자료의 크기 제한을 초과했습니다."}), 413
-        with candidate.open("r", encoding="utf-8") as resource_file:
+        with candidate.open("r", encoding="utf-8-sig") as resource_file:
             content = resource_file.read(MAX_NOTE_BYTES + 1)
     except FileNotFoundError:
         return jsonify({"code": "RESOURCE_FILE_MISSING", "msg": "연구 자료 파일을 찾을 수 없습니다."}), 404
