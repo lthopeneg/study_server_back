@@ -1,10 +1,14 @@
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from services.practice_ai import (
     _create_response,
+    collect_research_context,
     generate_problem_draft,
     generate_scenario_draft,
     repair_problem_draft,
@@ -295,6 +299,42 @@ class PracticeAiTests(unittest.TestCase):
         self.assertIn('시나리오 기반 자동 선택', prompt)
         self.assertIn('ASP.NET Web API 2(aspnet_web_api2)', prompt)
         self.assertIn('최상위 project_type', prompt)
+
+    def test_collect_research_context_prioritizes_primary_guide_and_latest_weekly_notes(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmpdir:
+            root = Path(tmpdir)
+            (root / 'Prompts').mkdir()
+            (root / 'Notes').mkdir()
+            (root / 'Experiments' / 'week10').mkdir(parents=True)
+
+            (root / 'Prompts' / '03_SECOLAB_문제_출제_검수_통합_가이드.md').write_text('통합 가이드 내용', encoding='utf-8')
+            (root / 'Prompts' / '01_파이썬_SECOLAB_문제_출제_가이드_01.txt').write_text('구형 가이드 1', encoding='utf-8')
+            (root / 'Prompts' / '01_파이썬_SECOLAB_문제_출제_가이드_02.txt').write_text('구형 가이드 2', encoding='utf-8')
+            (root / 'Prompts' / 'v02_generator_vulnerable_code.txt').write_text('구형 v02-1', encoding='utf-8')
+            (root / 'Prompts' / 'v02_generator_secure_blank.txt').write_text('구형 v02-2', encoding='utf-8')
+
+            for num in range(28, 33):
+                note_path = root / 'Notes' / f'{num}_연구노트.txt'
+                note_path.write_text(f'# {num}주차 범용 품질 기준', encoding='utf-8')
+                # 최신 번호가 더 오래된 mtime을 가져도 번호순으로 선택되는지 검증
+                os.utime(note_path, (1_700_000_000 - num * 100, 1_700_000_000 - num * 100))
+
+            (root / 'Experiments' / 'week10' / 'summary.md').write_text('솔트 해시 관련 실험 요약', encoding='utf-8')
+
+            with patch.dict('os.environ', {'RESEARCH_NOTES_PATH': str(root)}):
+                latest_ctx = collect_research_context('보안기능', '솔트 없이 일방향 해시 함수 사용', 'latest')
+                all_ctx = collect_research_context('보안기능', '솔트 없이 일방향 해시 함수 사용', 'all')
+
+            self.assertIn('### Prompts/03_SECOLAB_문제_출제_검수_통합_가이드.md', latest_ctx)
+            self.assertNotIn('01_파이썬_SECOLAB_문제_출제_가이드_01.txt', latest_ctx)
+            self.assertNotIn('v02_generator_vulnerable_code.txt', latest_ctx)
+            self.assertIn('### Notes/32_연구노트.txt', latest_ctx)
+            self.assertIn('### Notes/31_연구노트.txt', latest_ctx)
+            self.assertIn('### Notes/30_연구노트.txt', latest_ctx)
+            self.assertIn('### Notes/29_연구노트.txt', latest_ctx)
+            self.assertLess(latest_ctx.index('### Notes/32_연구노트.txt'), latest_ctx.index('### Notes/31_연구노트.txt'))
+            self.assertIn('### Experiments/week10/summary.md', latest_ctx)
+            self.assertIn('### Notes/28_연구노트.txt', all_ctx)
 
 
 if __name__ == '__main__':
