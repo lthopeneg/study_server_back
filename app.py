@@ -13,6 +13,8 @@ from routes.practice import practice_bp
 from routes.audit import audit_bp, security_alert_bp
 from routes.notes_reader import notes_reader_bp
 from routes.health import health_bp
+from routes.assessment import assessment_bp
+from services.assessment_bank import sync_assessment_question_bank
 
 # 테이블 생성을 위해 모델 임포트 (app_context보다 위에서 호출 필수)
 import models 
@@ -87,6 +89,7 @@ install_rate_limit_error_handler(app)
 with app.app_context():
     db.create_all()
     apply_schema_migrations()
+    sync_assessment_question_bank()
 
 # --- 3. 라우터 (Blueprint) 등록 ---
 app.register_blueprint(auth_bp)
@@ -97,6 +100,7 @@ app.register_blueprint(audit_bp)
 app.register_blueprint(security_alert_bp)
 app.register_blueprint(notes_reader_bp)
 app.register_blueprint(health_bp)
+app.register_blueprint(assessment_bp)
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000, debug=True)
