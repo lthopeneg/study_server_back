@@ -186,3 +186,97 @@ class PracticeProblemSyncState(db.Model):
         server_default=db.func.now(),
         onupdate=db.func.now(),
     )
+
+
+class AssessmentExam(db.Model):
+    __tablename__ = 'assessment_exams'
+    id = db.Column(db.BigInteger().with_variant(db.Integer, 'sqlite'), primary_key=True, autoincrement=True)
+    slug = db.Column(db.String(50), unique=True, nullable=False, index=True)
+    code = db.Column(db.String(20), nullable=False)
+    title = db.Column(db.String(100), nullable=False)
+    subtitle = db.Column(db.String(255), nullable=True)
+    description = db.Column(db.Text, nullable=True)
+    is_active = db.Column(db.Boolean, nullable=False, default=True, index=True)
+    display_order = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False, server_default=db.func.now())
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        server_default=db.func.now(),
+        onupdate=db.func.now(),
+    )
+    questions = db.relationship(
+        'AssessmentQuestion',
+        backref='exam',
+        cascade='all, delete-orphan',
+        lazy='dynamic',
+    )
+
+
+class AssessmentQuestion(db.Model):
+    __tablename__ = 'assessment_questions'
+    id = db.Column(db.BigInteger().with_variant(db.Integer, 'sqlite'), primary_key=True, autoincrement=True)
+    exam_id = db.Column(
+        db.BigInteger().with_variant(db.Integer, 'sqlite'),
+        db.ForeignKey('assessment_exams.id', ondelete='CASCADE'),
+        nullable=False,
+        index=True,
+    )
+    source_key = db.Column(db.String(120), unique=True, nullable=False)
+    content_hash = db.Column(db.String(64), nullable=True)
+    round_no = db.Column(db.Integer, nullable=False, default=1)
+    round_label = db.Column(db.String(120), nullable=False)
+    question_no = db.Column(db.Integer, nullable=False, default=1)
+    question_type = db.Column(db.String(30), nullable=False)
+    origin_type = db.Column(db.String(30), nullable=False, default='past-based')
+    category = db.Column(db.String(120), nullable=False)
+    points = db.Column(db.Integer, nullable=False, default=10)
+    title = db.Column(db.String(255), nullable=False)
+    prompt = db.Column(db.Text, nullable=False)
+    code_language = db.Column(db.String(30), nullable=True)
+    code_snippet = db.Column(db.Text, nullable=True)
+    options_json = db.Column(db.Text, nullable=True)
+    placeholder = db.Column(db.String(255), nullable=True)
+    accepted_answers_json = db.Column(db.Text, nullable=False)
+    answer_label = db.Column(db.String(255), nullable=False)
+    explanation = db.Column(db.Text, nullable=False)
+    is_active = db.Column(db.Boolean, nullable=False, default=True, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, server_default=db.func.now())
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        server_default=db.func.now(),
+        onupdate=db.func.now(),
+    )
+    __table_args__ = (
+        db.Index('ix_assessment_question_exam_round', 'exam_id', 'round_no', 'question_no'),
+    )
+
+
+class AssessmentAttempt(db.Model):
+    __tablename__ = 'assessment_attempts'
+    id = db.Column(db.BigInteger().with_variant(db.Integer, 'sqlite'), primary_key=True, autoincrement=True)
+    user_id = db.Column(
+        db.BigInteger().with_variant(db.Integer, 'sqlite'),
+        db.ForeignKey('users.id', ondelete='CASCADE'),
+        nullable=False,
+        index=True,
+    )
+    exam_id = db.Column(
+        db.BigInteger().with_variant(db.Integer, 'sqlite'),
+        db.ForeignKey('assessment_exams.id', ondelete='SET NULL'),
+        nullable=True,
+        index=True,
+    )
+    exam_slug = db.Column(db.String(50), nullable=False)
+    exam_title = db.Column(db.String(100), nullable=False)
+    mode = db.Column(db.String(30), nullable=False)
+    mode_label = db.Column(db.String(120), nullable=False)
+    earned_points = db.Column(db.Integer, nullable=False)
+    total_points = db.Column(db.Integer, nullable=False)
+    correct_count = db.Column(db.Integer, nullable=False)
+    total_count = db.Column(db.Integer, nullable=False)
+    submitted_at = db.Column(db.DateTime, nullable=False, server_default=db.func.now(), index=True)
+    __table_args__ = (
+        db.Index('ix_assessment_attempt_user_time', 'user_id', 'submitted_at'),
+    )
