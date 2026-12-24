@@ -20,9 +20,11 @@ from models import (
     User,
 )
 from services.practice_ai import (
+    collect_research_context_with_metadata,
     generate_problem_draft,
     generate_scenario_draft,
     repair_problem_draft,
+    resolve_practice_ai_model,
     review_problem_draft,
 )
 from services.generation_cancel import (
@@ -45,8 +47,35 @@ ALLOWED_PROJECT_TYPES = {
 ALLOWED_DIFFICULTIES = {'beginner', 'intermediate', 'advanced'}
 REQUIRED_TYPES = {'line_selection', 'secure_blank'}
 LINE_ANSWER_ROLES = {'source', 'validation_failure', 'sink'}
-ALLOWED_AI_MODELS = {'gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-5.6-sol'}
 FILENAME_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$')
+FORBIDDEN_FILENAME_TOKENS = (
+    'vulnerable',
+    'secure',
+    'answer',
+    'lineselection',
+    'secureblank',
+)
+TEMPLATE_ERROR_HINT_PATTERNS = (
+    re.compile(r'프로세스를\s*즉시\s*종료하는\s*호출을\s*대체'),
+    re.compile(r'설정값\s*오류를\s*호출\s*측으로\s*전달'),
+    re.compile(r'설정\s*오류\s*시\s*던지는\s*예외\s*타입'),
+    re.compile(r'정답을\s*직접\s*노출하지\s*않는\s*빈칸별\s*설명'),
+    re.compile(r'\b(?:TODO|FIXME)\b', re.IGNORECASE),
+)
+FALLBACK_BLANK_HINTS = {
+    (
+        '빈칸 앞 객체의 자료형과 이 호출 뒤에 사용되는 값을 함께 살펴보세요. '
+        '현재 보안 처리 단계에 필요한 동작을 제공하는 메서드 이름을 입력합니다.'
+    ),
+    (
+        '괄호 안에 전달되는 값들과 이 줄의 결과가 다음 단계에서 사용되는 방식을 살펴보세요. '
+        '현재 보안 조치를 직접 수행하는 함수 또는 메서드 이름을 입력합니다.'
+    ),
+    (
+        '같은 파일의 선언부와 빈칸 전후 코드에서 이 값이 사용되는 위치를 비교해보세요. '
+        '현재 보안 조치를 완성하는 변수, 상수 또는 형식 이름을 입력합니다.'
+    ),
+}
 BLANK_PATTERN = re.compile(r'_{4,}')
 MAX_SOURCE_FILES_PER_VARIANT = 5
 MAX_TARGET_BLANK_COUNT = 20
@@ -64,9 +93,50 @@ GENERATED_SUPPORT_FILES = {
 }
 
 
+def _is_generated_support_file(filename, language):
+    lowered = filename.lower()
+    if lowered in GENERATED_SUPPORT_FILES.get(language, set()):
+        return True
+    return language == 'C#' and lowered.endswith('.csproj')
+
+
 def count_generated_problem_files(files, language):
-    support_files = GENERATED_SUPPORT_FILES.get(language, set())
-    return sum(1 for item in files if item['filename'].lower() not in support_files)
+    return sum(1 for item in files if not _is_generated_support_file(item['filename'], language))
+
+
+def validate_generated_filenames(files):
+    for item in files:
+        filename = item.get('filename', '') if isinstance(item, dict) else ''
+        stem = filename.rsplit('.', 1)[0] if '.' in filename else filename
+        normalized = re.sub(r'[_.-]+', '', stem).lower()
+        for token in FORBIDDEN_FILENAME_TOKENS:
+            if token in normalized:
+                raise ValueError(
+                    f'문제 파일명에 정답이나 문제 유형을 노출하는 단어(`{token}`)를 사용할 수 없습니다: {filename}'
+                )
+
+
+def validate_generated_filename_parity(validated_variants, language):
+    variant_map = {variant['problem_type']: variant for variant in validated_variants}
+    line_files = {
+        file['filename'] for file in variant_map['line_selection']['files']
+        if not _is_generated_support_file(file['filename'], language)
+    }
+    blank_files = {
+        file['filename'] for file in variant_map['secure_blank']['files']
+        if not _is_generated_support_file(file['filename'], language)
+    }
+    if line_files != blank_files:
+        only_line = sorted(line_files - blank_files)
+        only_blank = sorted(blank_files - line_files)
+        details = []
+        if only_line:
+            details.append(f'1유형 전용: {", ".join(only_line)}')
+        if only_blank:
+            details.append(f'2유형 전용: {", ".join(only_blank)}')
+        raise ValueError(
+            f'1유형과 2유형의 문제 파일 목록이 일치해야 합니다 ({"; ".join(details)}).'
+        )
 
 
 class StoredProblemError(ValueError):
@@ -907,7 +977,38 @@ def normalize_generated_line_answers(raw_variant):
     return normalized
 
 
-def validate_generated_line_hint(raw_variant):
+def _extract_minor_topic_leak_patterns(minor_topic):
+    cleaned = (minor_topic or '').strip()
+    if not cleaned:
+        return []
+    candidates = [cleaned]
+    paren_match = re.match(r'^(.+?)\s*\(([^()]+)\)\s*$', cleaned)
+    if paren_match:
+        outer = paren_match.group(1).strip()
+        inner = paren_match.group(2).strip()
+        if len(re.sub(r'\s+', '', outer)) >= 3:
+            candidates.append(outer)
+        if len(re.sub(r'\s+', '', inner)) >= 2:
+            candidates.append(inner)
+    patterns = []
+    seen = set()
+    for phrase in candidates:
+        key = phrase.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        parts = [re.escape(part) for part in phrase.split() if part]
+        if not parts:
+            continue
+        joined = r'\s*'.join(parts)
+        if re.fullmatch(r'[A-Za-z0-9\s._/-]+', phrase):
+            patterns.append(re.compile(rf'(?<![A-Za-z0-9]){joined}(?![A-Za-z0-9])', re.IGNORECASE))
+        else:
+            patterns.append(re.compile(joined, re.IGNORECASE))
+    return patterns
+
+
+def validate_generated_line_hint(raw_variant, minor_topic=''):
     hint = raw_variant.get('hint') if isinstance(raw_variant, dict) else None
     answers = raw_variant.get('answers') if isinstance(raw_variant, dict) else None
     if not isinstance(hint, str) or not isinstance(answers, list):
@@ -951,6 +1052,12 @@ def validate_generated_line_hint(raw_variant):
         raise ValueError('1유형은 Source, Validation Failure, Sink 정답을 각각 최소 1개 포함해야 합니다.')
     if any(hinted_counts[role] != actual_counts[role] for role in LINE_ANSWER_ROLES):
         raise ValueError('1유형 힌트의 정답 라인 수와 역할별 실제 정답 수가 일치하지 않습니다.')
+    for pattern in _extract_minor_topic_leak_patterns(minor_topic):
+        leak_match = pattern.search(hint)
+        if leak_match:
+            raise ValueError(
+                f'1유형 힌트에 소주제 또는 취약점명(`{leak_match.group(0)}`)을 직접 노출할 수 없습니다.'
+            )
 
 
 def validate_generated_variants(generated, minimum_files, language='Python', minor_topic=''):
@@ -969,13 +1076,14 @@ def validate_generated_variants(generated, minimum_files, language='Python', min
         raw_variant = variant_map[problem_type]
         if problem_type == 'line_selection':
             raw_variant = normalize_generated_line_answers(raw_variant)
-            validate_generated_line_hint(raw_variant)
+            validate_generated_line_hint(raw_variant, minor_topic=minor_topic)
         else:
             raw_variant = normalize_generated_blank_answers(raw_variant)
             raw_variant = build_generated_blank_hint(raw_variant)
         variant, error = validate_variant(raw_variant, problem_type)
         if error:
             raise ValueError(error)
+        validate_generated_filenames(variant['files'])
         source_extension = '.py' if language == 'Python' else '.cs'
         source_file_count = sum(
             1 for item in variant['files'] if item['filename'].lower().endswith(source_extension)
@@ -1009,6 +1117,7 @@ def validate_generated_variants(generated, minimum_files, language='Python', min
             'files': [{'filename': item['filename'], 'content': item['content']} for item in variant['files']],
             'answers': variant['answers'],
         })
+    validate_generated_filename_parity(validated_variants, language)
     return validated_variants
 
 
@@ -1171,6 +1280,126 @@ def validate_python_generated_syntax(validated_variants, language):
                 ) from error
 
 
+def validate_python_web_project_structure(validated_variants, language):
+    if language != 'Python':
+        return
+    for variant in validated_variants:
+        problem_type = variant['problem_type']
+        req_file = next(
+            (file for file in variant['files'] if file['filename'].lower() == 'requirements.txt'),
+            None,
+        )
+        if not req_file or not re.search(
+            r'^\s*flask(?:\[[^\]]+\])?(?:[=<>!~].*)?$',
+            req_file.get('content', ''),
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            raise ValueError(
+                f'{problem_type} Python 문제에 Flask 의존성이 명시된 requirements.txt 파일이 필요합니다.'
+            )
+        combined_py = _variant_source(variant, '.py')
+        has_flask_entry = bool(
+            re.search(r'\bFlask\s*\(', combined_py)
+            or re.search(r'\bdef\s+create_app\s*\(', combined_py)
+        )
+        has_route = bool(
+            re.search(
+                r'(?:@[A-Za-z_][A-Za-z0-9_]*\.(?:route|get|post|put|patch|delete)\s*\('
+                r'|\badd_url_rule\s*\('
+                r'|\bregister_blueprint\s*\()',
+                combined_py,
+            )
+        )
+        if not has_flask_entry or not has_route:
+            raise ValueError(
+                f'{problem_type} Python 문제에 실행 가능한 Flask 웹 진입점(Flask 인스턴스 또는 create_app 및 라우트)이 필요합니다.'
+            )
+
+
+def validate_generated_blank_quality(validated_variants):
+    blank_variant = next(
+        (variant for variant in validated_variants if variant['problem_type'] == 'secure_blank'),
+        None,
+    )
+    if not blank_variant:
+        return
+    seen_answers = {}
+    for answer in blank_variant.get('answers', []):
+        if not isinstance(answer, dict):
+            continue
+        filename = answer.get('filename', '')
+        line = answer.get('line', 0)
+        hint_text = str(answer.get('hint') or '')
+        for pattern in TEMPLATE_ERROR_HINT_PATTERNS:
+            if pattern.search(hint_text):
+                raise ValueError(
+                    f'2유형 빈칸 힌트에 기본 템플릿 오류 문구가 남아 있습니다: {filename} {line}번 라인.'
+                )
+        answer_text = str(answer.get('answer') or '').strip()
+        if answer_text:
+            previous = seen_answers.get(answer_text)
+            if previous is not None:
+                raise ValueError(
+                    f'2유형에서 동일한 식별자(`{answer_text}`)를 여러 빈칸의 정답으로 중복 사용할 수 없습니다: '
+                    f'{previous[0]} {previous[1]}번, {filename} {line}번 라인.'
+                )
+            seen_answers[answer_text] = (filename, line)
+
+
+def inspect_secure_blank_warnings(validated_variants):
+    blank_variant = next(
+        (variant for variant in validated_variants if variant['problem_type'] == 'secure_blank'),
+        None,
+    )
+    if not blank_variant:
+        return {'adjacent_exposures': [], 'consecutive_blanks': [], 'fallback_hints': []}
+    files_by_name = {
+        file['filename']: file.get('content', '').splitlines()
+        for file in blank_variant.get('files', [])
+        if isinstance(file, dict) and isinstance(file.get('filename'), str)
+    }
+    adjacent_exposures = []
+    fallback_hints = []
+    lines_by_file = {}
+    for answer in blank_variant.get('answers', []):
+        if not isinstance(answer, dict):
+            continue
+        filename = answer.get('filename')
+        line = answer.get('line')
+        answer_text = str(answer.get('answer') or '').strip()
+        hint_text = str(answer.get('hint') or '').strip()
+        if hint_text in FALLBACK_BLANK_HINTS and filename and isinstance(line, int):
+            fallback_hints.append(f'{filename}:{line}')
+        if not filename or not isinstance(line, int):
+            continue
+        lines_by_file.setdefault(filename, []).append(line)
+        file_lines = files_by_name.get(filename)
+        if not file_lines or not answer_text:
+            continue
+        pattern = re.compile(rf'(?<!\w){re.escape(answer_text)}(?!\w)')
+        start_idx = max(0, line - 3)
+        end_idx = min(len(file_lines), line + 2)
+        for idx in range(start_idx, end_idx):
+            if idx == line - 1:
+                continue
+            if pattern.search(file_lines[idx]):
+                adjacent_exposures.append(f'{filename}:{line}')
+                break
+
+    consecutive_blanks = []
+    for filename, line_numbers in lines_by_file.items():
+        sorted_lines = sorted(set(line_numbers))
+        for prev_line, next_line in zip(sorted_lines, sorted_lines[1:]):
+            if next_line == prev_line + 1:
+                consecutive_blanks.append(f'{filename}:{prev_line}-{next_line}')
+
+    return {
+        'adjacent_exposures': adjacent_exposures,
+        'consecutive_blanks': consecutive_blanks,
+        'fallback_hints': fallback_hints,
+    }
+
+
 def build_variant_consistency_check(validated_variants, language):
     variant_map = {variant['problem_type']: variant for variant in validated_variants}
     extension = '.py' if language == 'Python' else '.cs'
@@ -1245,6 +1474,20 @@ def build_generation_quality_report(
         )
         if occurrences:
             exposed_answers.append(f'{answer["filename"]}:{answer["line"]}')
+    blank_signals = inspect_secure_blank_warnings(validated_variants)
+    blank_quality_issues = []
+    if blank_signals['adjacent_exposures']:
+        blank_quality_issues.append(
+            f'인접 줄(±2줄) 자기 노출: {", ".join(blank_signals["adjacent_exposures"])}'
+        )
+    if blank_signals['consecutive_blanks']:
+        blank_quality_issues.append(
+            f'연속 줄 빈칸: {", ".join(blank_signals["consecutive_blanks"])}'
+        )
+    if blank_signals['fallback_hints']:
+        blank_quality_issues.append(
+            f'기본 대체 힌트 사용: {", ".join(blank_signals["fallback_hints"])}'
+        )
     checks = [
         {'key': 'structure', 'label': '파일·힌트·정답 형식', 'status': 'passed', 'message': '서버 형식 검사를 통과했습니다.'},
         {
@@ -1270,6 +1513,15 @@ def build_generation_quality_report(
             'message': (
                 f'다른 코드에 동일한 정답이 보이는 위치가 있습니다: {", ".join(exposed_answers)}'
                 if exposed_answers else '코드에서 동일한 정답 문자열의 직접 노출을 발견하지 못했습니다.'
+            ),
+        },
+        {
+            'key': 'blank_quality',
+            'label': '2유형 빈칸·힌트 품질',
+            'status': 'warning' if blank_quality_issues else 'passed',
+            'message': (
+                ' / '.join(blank_quality_issues)
+                if blank_quality_issues else '인접 줄 자기 노출, 연속 빈칸 및 기본 대체 힌트 잔존이 발견되지 않았습니다.'
             ),
         },
         build_variant_consistency_check(validated_variants, language),
@@ -1301,12 +1553,28 @@ def build_generation_warnings(validated_variants, target_blank_count):
         None,
     )
     actual_blank_count = len(blank_variant['answers']) if blank_variant else 0
-    if actual_blank_count >= target_blank_count:
-        return []
-    return [
-        f'2유형 목표 빈칸 수는 {target_blank_count}개지만 의미 있는 빈칸을 '
-        f'{actual_blank_count}개 생성했습니다. 저장 전에 내용을 검토해주세요.'
-    ]
+    warnings = []
+    if actual_blank_count < target_blank_count:
+        warnings.append(
+            f'2유형 목표 빈칸 수는 {target_blank_count}개지만 의미 있는 빈칸을 '
+            f'{actual_blank_count}개 생성했습니다. 저장 전에 내용을 검토해주세요.'
+        )
+    blank_signals = inspect_secure_blank_warnings(validated_variants)
+    if blank_signals['adjacent_exposures']:
+        warnings.append(
+            f'2유형 인접 줄(±2줄)에서 정답 식별자가 직접 노출된 빈칸이 있습니다({", ".join(blank_signals["adjacent_exposures"])}). '
+            '상수 복사 빈칸 여부를 검토해주세요.'
+        )
+    if blank_signals['consecutive_blanks']:
+        warnings.append(
+            f'2유형에서 연속된 줄에 배치된 빈칸이 있습니다({", ".join(blank_signals["consecutive_blanks"])}).'
+        )
+    if blank_signals['fallback_hints']:
+        warnings.append(
+            f'2유형 일부 빈칸에 기본 대체 힌트가 적용되었습니다({", ".join(blank_signals["fallback_hints"])}). '
+            '저장 전에 문맥에 맞는 힌트로 보완해주세요.'
+        )
+    return warnings
 
 
 @practice_bp.route('/problems/generate-scenario', methods=['OPTIONS'])
@@ -1335,7 +1603,7 @@ def generate_problem_scenario():
     minimum_files = data.get('minimum_files')
     target_blank_count = data.get('target_blank_count', 3)
     reference_scope = data.get('reference_scope', 'latest')
-    model = data.get('model', 'gpt-5.6-luna')
+    model = resolve_practice_ai_model()
 
     if language not in ALLOWED_LANGUAGES or difficulty not in ALLOWED_DIFFICULTIES:
         return jsonify({'status': 'error', 'message': '언어 또는 난이도가 올바르지 않습니다.'}), 400
@@ -1345,10 +1613,13 @@ def generate_problem_scenario():
         return jsonify({'status': 'error', 'message': f'유형별 최소 파일 수는 1~{MAX_SOURCE_FILES_PER_VARIANT}여야 합니다.'}), 400
     if isinstance(target_blank_count, bool) or not isinstance(target_blank_count, int) or not 1 <= target_blank_count <= MAX_TARGET_BLANK_COUNT:
         return jsonify({'status': 'error', 'message': f'2유형 목표 빈칸 수는 1~{MAX_TARGET_BLANK_COUNT}여야 합니다.'}), 400
-    if reference_scope not in {'latest', 'all'} or model not in ALLOWED_AI_MODELS:
-        return jsonify({'status': 'error', 'message': '연구노트 범위 또는 AI 모델이 올바르지 않습니다.'}), 400
+    if reference_scope not in {'latest', 'all'}:
+        return jsonify({'status': 'error', 'message': '연구노트 범위가 올바르지 않습니다.'}), 400
 
     try:
+        research_context, referenced_notes = collect_research_context_with_metadata(
+            major_topic, minor_topic, reference_scope,
+        )
         draft = generate_scenario_draft(
             language=language,
             major_topic=major_topic,
@@ -1359,13 +1630,18 @@ def generate_problem_scenario():
             scenario_seed=scenario_seed,
             extra_request_seed=extra_request_seed,
             reference_scope=reference_scope,
+            research_context=research_context,
             model=model,
         )
     except Exception:
         current_app.logger.exception('AI practice scenario generation failed')
         return jsonify({'status': 'error', 'message': 'AI 시나리오 작성에 실패했습니다. 잠시 후 다시 시도해주세요.'}), 502
 
-    return jsonify({'status': 'success', 'data': draft})
+    return jsonify({'status': 'success', 'data': {
+        **draft,
+        'model': model,
+        'referenced_notes': referenced_notes,
+    }})
 
 
 @practice_bp.route('/problems/generate', methods=['POST'])
@@ -1388,7 +1664,7 @@ def generate_problem_set():
     minimum_files = data.get('minimum_files')
     target_blank_count = data.get('target_blank_count', 3)
     reference_scope = data.get('reference_scope', 'latest')
-    model = data.get('model', 'gpt-5.6-luna')
+    model = resolve_practice_ai_model()
     repair_draft = data.get('repair_draft')
     generation_id = data.get('generation_id')
     repair_error, repair_error_validation = validate_text(
@@ -1417,8 +1693,6 @@ def generate_problem_set():
         return jsonify({'status': 'error', 'message': f'2유형 목표 빈칸 수는 1~{MAX_TARGET_BLANK_COUNT}여야 합니다.'}), 400
     if reference_scope not in {'latest', 'all'}:
         return jsonify({'status': 'error', 'message': '연구노트 범위가 올바르지 않습니다.'}), 400
-    if model not in ALLOWED_AI_MODELS:
-        return jsonify({'status': 'error', 'message': '지원하지 않는 AI 모델입니다.'}), 400
     try:
         if not isinstance(generation_id, str) or str(uuid.UUID(generation_id)) != generation_id:
             raise ValueError
@@ -1450,6 +1724,7 @@ def generate_problem_set():
     if cancel_event is None:
         return jsonify({'status': 'error', 'message': '같은 식별자의 생성 요청이 이미 진행 중입니다.'}), 409
     generated = None
+    referenced_notes = []
     repair_attempted = repair_draft is not None
     try:
         def validate_candidate(candidate):
@@ -1462,6 +1737,8 @@ def generate_problem_set():
                 candidate, minimum_files, language, minor_topic,
             )
             validate_python_generated_syntax(candidate_variants, language)
+            validate_python_web_project_structure(candidate_variants, language)
+            validate_generated_blank_quality(candidate_variants)
             validate_memory_buffer_security(candidate_variants, language, minor_topic)
             validate_memory_buffer_answer_quality(candidate_variants, language, minor_topic)
             if language == 'C#':
@@ -1474,7 +1751,14 @@ def generate_problem_set():
                 repair_draft, repair_error, cancel_event=cancel_event, **generation_conditions,
             )
         else:
-            generated = generate_problem_draft(cancel_event=cancel_event, **generation_conditions)
+            research_context, referenced_notes = collect_research_context_with_metadata(
+                major_topic, minor_topic, reference_scope,
+            )
+            generated = generate_problem_draft(
+                cancel_event=cancel_event,
+                research_context=research_context,
+                **generation_conditions,
+            )
         raise_if_cancelled(cancel_event)
         try:
             resolved_project_type, validated_variants = validate_candidate(generated)
@@ -1556,6 +1840,8 @@ def generate_problem_set():
         'warnings': warnings,
         'project_type': resolved_project_type,
         'quality_report': quality_report,
+        'model': model,
+        'referenced_notes': referenced_notes,
     }})
 
 

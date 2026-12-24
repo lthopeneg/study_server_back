@@ -17,6 +17,7 @@ from routes.practice import (
     build_generated_blank_hint,
     count_generated_problem_files,
     grade_problem_submission,
+    inspect_secure_blank_warnings,
     StoredProblemError,
     normalize_generated_blank_answers,
     normalize_generated_line_answers,
@@ -26,6 +27,7 @@ from routes.practice import (
     serialize_problem_summary,
     validate_csharp_environment,
     validate_delete_problem_ids,
+    validate_generated_blank_quality,
     validate_generated_variants,
     validate_generated_line_hint,
     validate_generated_csharp_project_type,
@@ -33,6 +35,7 @@ from routes.practice import (
     validate_memory_buffer_answer_quality,
     validate_memory_buffer_security,
     validate_python_generated_syntax,
+    validate_python_web_project_structure,
     validate_variant,
 )
 from services.generation_cancel import register_generation, unregister_generation
@@ -1011,6 +1014,334 @@ class PracticeValidationTests(unittest.TestCase):
             {'filename': 'buffer.py', 'line': 2, 'correct': True},
             {'filename': 'buffer.py', 'line': 1, 'correct': False},
         ])
+
+    def test_rejects_forbidden_type_or_answer_filenames_in_generated_variants(self):
+        for bad_name in ('LineSelectionService.py', 'secure_blank.py', 'vulnerable_app.py', 'answer_helper.py'):
+            with self.subTest(bad_name=bad_name):
+                generated = {
+                    'variants': [
+                        {
+                            'problem_type': 'line_selection',
+                            'hint': make_structured_hint(1, 1, 1),
+                            'files': [{'filename': bad_name, 'content': 'a = input()\nb = a\nrun(b)'}],
+                            'answers': [
+                                {'filename': bad_name, 'line': 1, 'code': 'a = input()', 'role': 'source'},
+                                {'filename': bad_name, 'line': 2, 'code': 'b = a', 'role': 'validation_failure'},
+                                {'filename': bad_name, 'line': 3, 'code': 'run(b)', 'role': 'sink'},
+                            ],
+                        },
+                        {
+                            'problem_type': 'secure_blank',
+                            'hint': '힌트',
+                            'files': [{'filename': bad_name, 'content': 'a = ____(raw)'}],
+                            'answers': [{'filename': bad_name, 'line': 1, 'answer': 'sanitize', 'hint': '입력 정규화 함수명을 입력하세요.'}],
+                        },
+                    ],
+                }
+                with self.assertRaisesRegex(ValueError, '문제 파일명에'):
+                    validate_generated_variants(generated, 1)
+
+    def test_rejects_mismatched_problem_filenames_between_variants(self):
+        generated = {
+            'variants': [
+                {
+                    'problem_type': 'line_selection',
+                    'hint': make_structured_hint(1, 1, 1),
+                    'files': [
+                        {'filename': 'app.py', 'content': 'value = input()\nchecked = value\nexecute(checked)'},
+                        {'filename': 'legacy_db.py', 'content': 'def execute(v): pass'},
+                    ],
+                    'answers': [
+                        {'filename': 'app.py', 'line': 1, 'code': 'value = input()', 'role': 'source'},
+                        {'filename': 'app.py', 'line': 2, 'code': 'checked = value', 'role': 'validation_failure'},
+                        {'filename': 'app.py', 'line': 3, 'code': 'execute(checked)', 'role': 'sink'},
+                    ],
+                },
+                {
+                    'problem_type': 'secure_blank',
+                    'hint': '힌트',
+                    'files': [
+                        {'filename': 'app.py', 'content': 'value = ____(raw)'},
+                        {'filename': 'safe_repo.py', 'content': 'def execute(v): pass'},
+                    ],
+                    'answers': [{'filename': 'app.py', 'line': 1, 'answer': 'validate', 'hint': '검증 함수 이름을 입력하세요.'}],
+                },
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, '문제 파일 목록이 일치해야 합니다'):
+            validate_generated_variants(generated, 2)
+
+    def test_rejects_minor_topic_exposure_in_line_selection_hint(self):
+        variant = {
+            'problem_type': 'line_selection',
+            'hint': (
+                '- 입력 유입 (Source)\n'
+                '  외부 검색어가 유입되는 줄을 찾으세요.\n'
+                '  정답 라인 수: 1개\n\n'
+                '- 검증 실패 (Validation Failure)\n'
+                '  SQL 삽입을 막지 못하는 문자열 조합 지점을 찾으세요.\n'
+                '  정답 라인 수: 1개\n\n'
+                '- 실행 지점 (Sink)\n'
+                '  최종 실행 줄을 찾으세요.\n'
+                '  정답 라인 수: 1개'
+            ),
+            'answers': [
+                {'filename': 'app.py', 'line': 1, 'code': 'v = input()', 'role': 'source'},
+                {'filename': 'app.py', 'line': 2, 'code': 'q = v', 'role': 'validation_failure'},
+                {'filename': 'app.py', 'line': 3, 'code': 'run(q)', 'role': 'sink'},
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, '소주제 또는 취약점명'):
+            validate_generated_line_hint(variant, minor_topic='SQL 삽입')
+
+        xss_variant = {
+            **variant,
+            'hint': variant['hint'].replace('SQL 삽입을', 'XSS를'),
+        }
+        with self.assertRaisesRegex(ValueError, 'XSS'):
+            validate_generated_line_hint(xss_variant, minor_topic='크로스사이트 스크립팅(XSS)')
+
+    def test_validates_python_flask_entrypoint_and_requirements(self):
+        valid_variants = [
+            {
+                'problem_type': 'line_selection',
+                'files': [
+                    {'filename': 'app.py', 'content': 'from flask import Flask\napp = Flask(__name__)\n@app.route("/ping")\ndef ping():\n    return "ok"\n'},
+                    {'filename': 'requirements.txt', 'content': 'Flask==3.1.3\n'},
+                ],
+                'answers': [],
+            },
+            {
+                'problem_type': 'secure_blank',
+                'files': [
+                    {'filename': 'app.py', 'content': 'from flask import Flask\ndef create_app():\n    app = Flask(__name__)\n    @app.post("/ping")\n    def ping():\n        return ____\n    return app\n'},
+                    {'filename': 'requirements.txt', 'content': 'flask>=3.0\n'},
+                ],
+                'answers': [{'filename': 'app.py', 'line': 6, 'answer': 'result'}],
+            },
+        ]
+        validate_python_web_project_structure(valid_variants, 'Python')
+
+        missing_req = [
+            {**valid_variants[0], 'files': [valid_variants[0]['files'][0]]},
+            valid_variants[1],
+        ]
+        with self.assertRaisesRegex(ValueError, 'requirements.txt'):
+            validate_python_web_project_structure(missing_req, 'Python')
+
+        missing_flask_entry = [
+            {
+                'problem_type': 'line_selection',
+                'files': [
+                    {'filename': 'script.py', 'content': 'def run():\n    return 1\n'},
+                    {'filename': 'requirements.txt', 'content': 'Flask==3.1.3\n'},
+                ],
+                'answers': [],
+            },
+            valid_variants[1],
+        ]
+        with self.assertRaisesRegex(ValueError, 'Flask 웹 진입점'):
+            validate_python_web_project_structure(missing_flask_entry, 'Python')
+
+    def test_blocks_template_error_hint_and_duplicate_blank_identifiers(self):
+        template_variants = [{
+            'problem_type': 'secure_blank',
+            'files': [{'filename': 'service.py', 'content': 'raise ____("bad")'}],
+            'answers': [{
+                'filename': 'service.py',
+                'line': 1,
+                'answer': 'ValueError',
+                'hint': '프로세스를 즉시 종료하는 호출을 대체하여 설정값 오류를 호출 측으로 전달할 때 필요한 예외입니다.',
+            }],
+        }]
+        with self.assertRaisesRegex(ValueError, '기본 템플릿 오류 문구'):
+            validate_generated_blank_quality(template_variants)
+
+        duplicate_variants = [{
+            'problem_type': 'secure_blank',
+            'files': [{'filename': 'service.py', 'content': 'a = ____(x)\nb = ____(y)'}],
+            'answers': [
+                {'filename': 'service.py', 'line': 1, 'answer': 'escape', 'hint': '첫 출력 인코딩 함수명을 입력하세요.'},
+                {'filename': 'service.py', 'line': 2, 'answer': 'escape', 'hint': '두 번째 출력 인코딩 함수명을 입력하세요.'},
+            ],
+        }]
+        with self.assertRaisesRegex(ValueError, '동일한 식별자'):
+            validate_generated_blank_quality(duplicate_variants)
+
+    def test_detects_adjacent_exposure_consecutive_blanks_and_fallback_hints(self):
+        variants = [
+            {
+                'problem_type': 'line_selection',
+                'files': [{'filename': 'service.py', 'content': 'LIMIT = 10\nif size > LIMIT:\n    pass\n'}],
+                'answers': [],
+            },
+            {
+                'problem_type': 'secure_blank',
+                'files': [{'filename': 'service.py', 'content': 'LIMIT = 10\nif size > ____:\n    return ____(size)\n'}],
+                'answers': [
+                    {
+                        'filename': 'service.py',
+                        'line': 2,
+                        'answer': 'LIMIT',
+                        'hint': (
+                            '같은 파일의 선언부와 빈칸 전후 코드에서 이 값이 사용되는 위치를 비교해보세요. '
+                            '현재 보안 조치를 완성하는 변수, 상수 또는 형식 이름을 입력합니다.'
+                        ),
+                    },
+                    {
+                        'filename': 'service.py',
+                        'line': 3,
+                        'answer': 'clamp',
+                        'hint': '허용 범위로 크기를 제한하는 함수 이름을 입력하세요.',
+                    },
+                ],
+            },
+        ]
+
+        signals = inspect_secure_blank_warnings(variants)
+        self.assertEqual(signals['adjacent_exposures'], ['service.py:2'])
+        self.assertEqual(signals['consecutive_blanks'], ['service.py:2-3'])
+        self.assertEqual(signals['fallback_hints'], ['service.py:2'])
+
+        report = build_generation_quality_report(variants, 2, 'SQL 삽입')
+        blank_quality = next(check for check in report['checks'] if check['key'] == 'blank_quality')
+        self.assertEqual(blank_quality['status'], 'warning')
+        self.assertIn('인접 줄', blank_quality['message'])
+        self.assertIn('연속 줄', blank_quality['message'])
+        self.assertIn('기본 대체 힌트', blank_quality['message'])
+
+        warnings = build_generation_warnings(variants, 2)
+        self.assertEqual(len(warnings), 3)
+
+    def test_generate_scenario_accepts_omitted_or_legacy_model_and_returns_metadata(self):
+        for payload_extra in ({}, {'model': 'gpt-5.6-luna'}):
+            with self.subTest(payload_extra=payload_extra):
+                payload = {
+                    'language': 'Python',
+                    'major_topic': '입력데이터 검증 및 표현',
+                    'minor_topic': 'SQL 삽입',
+                    'difficulty': 'beginner',
+                    'minimum_files': 2,
+                    'target_blank_count': 2,
+                    'reference_scope': 'latest',
+                    **payload_extra,
+                }
+                with (
+                    self.app.test_request_context(json=payload),
+                    patch.dict('os.environ', {'PRACTICE_AI_MODEL': 'gpt-6.1-terra'}),
+                    patch.object(practice_route, 'get_jwt_identity', return_value='admin'),
+                    patch.object(practice_route, 'get_admin_user', return_value=SimpleNamespace(id=1)),
+                    patch.object(
+                        practice_route,
+                        'collect_research_context_with_metadata',
+                        return_value=('ctx', ['Prompts/03_SECOLAB_문제_출제_검수_통합_가이드.md', 'Notes/34_12월 4주차.txt']),
+                    ),
+                    patch.object(
+                        practice_route,
+                        'generate_scenario_draft',
+                        return_value={'scenario': '테스트 시나리오', 'extra_request': '테스트 조건'},
+                    ) as mock_generate,
+                ):
+                    response = practice_route.generate_problem_scenario.__wrapped__.__wrapped__()
+
+                body = response.get_json()
+                self.assertEqual(body['status'], 'success')
+                self.assertEqual(body['data']['model'], 'gpt-6.1-terra')
+                self.assertEqual(
+                    body['data']['referenced_notes'],
+                    ['Prompts/03_SECOLAB_문제_출제_검수_통합_가이드.md', 'Notes/34_12월 4주차.txt'],
+                )
+                self.assertEqual(mock_generate.call_args.kwargs['model'], 'gpt-6.1-terra')
+
+    def test_generate_problem_set_accepts_legacy_model_and_returns_model_and_referenced_notes(self):
+        draft_payload = {
+            'project_type': None,
+            'variants': [
+                {
+                    'problem_type': 'line_selection',
+                    'hint': make_structured_hint(1, 1, 1),
+                    'files': [
+                        {
+                            'filename': 'app.py',
+                            'content': (
+                                'from flask import Flask, request\n'
+                                'app = Flask(__name__)\n'
+                                '@app.route("/search")\n'
+                                'def search():\n'
+                                '    keyword = request.args.get("q", "")\n'
+                                '    query = "SELECT * FROM items WHERE name = \'" + keyword + "\'"\n'
+                                '    return execute_query(query)\n'
+                            ),
+                        },
+                        {'filename': 'requirements.txt', 'content': 'Flask==3.1.3\n'},
+                    ],
+                    'answers': [
+                        {'filename': 'app.py', 'line': 5, 'code': 'keyword = request.args.get("q", "")', 'role': 'source'},
+                        {'filename': 'app.py', 'line': 6, 'code': 'query = "SELECT * FROM items WHERE name = \'" + keyword + "\'"', 'role': 'validation_failure'},
+                        {'filename': 'app.py', 'line': 7, 'code': 'return execute_query(query)', 'role': 'sink'},
+                    ],
+                },
+                {
+                    'problem_type': 'secure_blank',
+                    'hint': '힌트',
+                    'files': [
+                        {
+                            'filename': 'app.py',
+                            'content': (
+                                'from flask import Flask, request\n'
+                                'app = Flask(__name__)\n'
+                                '@app.route("/search")\n'
+                                'def search():\n'
+                                '    keyword = request.args.get("q", "")\n'
+                                '    return ____(keyword)\n'
+                            ),
+                        },
+                        {'filename': 'requirements.txt', 'content': 'Flask==3.1.3\n'},
+                    ],
+                    'answers': [{
+                        'filename': 'app.py',
+                        'line': 6,
+                        'answer': 'run_parameterized_query',
+                        'hint': '입력값과 명령을 분리해 조회하는 함수 이름을 입력하세요.',
+                    }],
+                },
+            ],
+        }
+        payload = {
+            'generation_id': 'c4d4a6f3-21ef-4f5b-97fd-2b4d93c4f8a1',
+            'language': 'Python',
+            'major_topic': '입력데이터 검증 및 표현',
+            'minor_topic': 'SQL 삽입',
+            'difficulty': 'beginner',
+            'minimum_files': 1,
+            'target_blank_count': 1,
+            'reference_scope': 'latest',
+            'model': 'gpt-5.6-luna',
+        }
+        with (
+            self.app.test_request_context(json=payload),
+            patch.dict('os.environ', {'PRACTICE_AI_MODEL': 'gpt-6.1-terra'}),
+            patch.object(practice_route, 'get_jwt_identity', return_value='admin'),
+            patch.object(practice_route, 'get_admin_user', return_value=SimpleNamespace(id=1)),
+            patch.object(
+                practice_route,
+                'collect_research_context_with_metadata',
+                return_value=('ctx', ['Notes/34_12월 4주차.txt']),
+            ),
+            patch.object(practice_route, 'generate_problem_draft', return_value=draft_payload) as mock_draft,
+            patch.object(
+                practice_route,
+                'review_problem_draft',
+                return_value={'score': 92, 'blocking_issues': [], 'warnings': [], 'summary': '적합합니다.'},
+            ),
+        ):
+            response = practice_route.generate_problem_set.__wrapped__.__wrapped__()
+
+        body = response.get_json()
+        self.assertEqual(body['status'], 'success')
+        self.assertEqual(body['data']['model'], 'gpt-6.1-terra')
+        self.assertEqual(body['data']['referenced_notes'], ['Notes/34_12월 4주차.txt'])
+        self.assertEqual(mock_draft.call_args.kwargs['model'], 'gpt-6.1-terra')
 
 
 if __name__ == '__main__':
