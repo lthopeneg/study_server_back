@@ -20,4 +20,5 @@ COPY . .
 EXPOSE 5000
 
 # Oracle Cloud 무료 티어의 메모리를 고려해 단일 프로세스와 2개 스레드로 실행
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "2", "--timeout", "60", "--access-logfile", "-", "--error-logfile", "-", "app:app"]
+# AI 문제 생성(초안·검수·자동 수정) 대기 시간을 고려해 Gunicorn 워커 타임아웃을 300초로 유지
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "2", "--timeout", "300", "--access-logfile", "-", "--error-logfile", "-", "app:app"]

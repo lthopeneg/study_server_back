@@ -7,11 +7,18 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from services.practice_ai import (
+    DEFAULT_PRACTICE_AI_MODEL,
+    GENERATION_TIMEOUT_SECONDS,
+    REVIEW_TIMEOUT_SECONDS,
+    SCENARIO_TIMEOUT_SECONDS,
     _create_response,
     collect_research_context,
+    collect_research_context_with_metadata,
     generate_problem_draft,
     generate_scenario_draft,
     repair_problem_draft,
+    resolve_practice_ai_model,
+    resolve_practice_reasoning_effort,
     review_problem_draft,
 )
 from services.generation_cancel import GenerationCancelled
@@ -44,7 +51,9 @@ class PracticeAiTests(unittest.TestCase):
         }))
         openai_class.return_value = client
 
-        with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key'}):
+        with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key'}, clear=False):
+            os.environ.pop('PRACTICE_AI_MODEL', None)
+            os.environ.pop('PRACTICE_AI_REASONING_EFFORT', None)
             result = generate_scenario_draft(
                 language='C#', major_topic='입력데이터 검증 및 표현',
                 minor_topic='메모리 버퍼 오버플로우', difficulty='beginner',
@@ -54,8 +63,10 @@ class PracticeAiTests(unittest.TestCase):
 
         self.assertIn('쇼핑몰', result['scenario'])
         self.assertTrue(result['extra_request'])
+        self.assertEqual(openai_class.call_args.kwargs['timeout'], SCENARIO_TIMEOUT_SECONDS)
         request = client.responses.create.call_args.kwargs
-        self.assertEqual(request['model'], 'gpt-5.6-luna')
+        self.assertEqual(request['model'], DEFAULT_PRACTICE_AI_MODEL)
+        self.assertEqual(request['reasoning'], {'effort': 'low'})
         self.assertIn('쇼핑몰 API', request['input'])
         self.assertEqual(request['max_output_tokens'], 2_500)
 
@@ -135,7 +146,11 @@ class PracticeAiTests(unittest.TestCase):
         self.assertEqual(result['score'], 88)
         self.assertEqual(result['blocking_issues'], [])
         self.assertIn('빈칸', result['warnings'][0])
-        prompt = client.responses.create.call_args.kwargs['input']
+        self.assertEqual(openai_class.call_args.kwargs['timeout'], REVIEW_TIMEOUT_SECONDS)
+        request = client.responses.create.call_args.kwargs
+        self.assertEqual(request['model'], DEFAULT_PRACTICE_AI_MODEL)
+        self.assertEqual(request['reasoning'], {'effort': 'low'})
+        prompt = request['input']
         self.assertIn('Sink에 도달하지 않으면 관련 없는 정답', prompt)
         self.assertIn('가장 핵심적인 함수·메서드·조건 요소', prompt)
         self.assertIn('정답이 주변에 보인다는 이유만으로 blocking_issues', prompt)
@@ -167,7 +182,11 @@ class PracticeAiTests(unittest.TestCase):
             )
 
         self.assertEqual(result['variants'][0]['problem_type'], 'secure_blank')
-        prompt = client.responses.create.call_args.kwargs['input']
+        self.assertEqual(openai_class.call_args.kwargs['timeout'], GENERATION_TIMEOUT_SECONDS)
+        request = client.responses.create.call_args.kwargs
+        self.assertEqual(request['model'], DEFAULT_PRACTICE_AI_MODEL)
+        self.assertEqual(request['reasoning'], {'effort': 'low'})
+        prompt = request['input']
         self.assertIn('원본 데이터 길이 검사가 누락', prompt)
         self.assertIn('기존 JSON', prompt)
         self.assertIn('영문 단일 식별자 하나만', prompt)
@@ -175,7 +194,7 @@ class PracticeAiTests(unittest.TestCase):
 
     @patch('services.practice_ai.collect_research_context', return_value='연구노트 내용')
     @patch('services.practice_ai.OpenAI')
-    def test_uses_selected_model_with_responses_api(self, openai_class, _collect_context):
+    def test_uses_fixed_default_model_and_reasoning_with_responses_api(self, openai_class, _collect_context):
         client = MagicMock()
         client.responses.create.return_value = SimpleNamespace(
             output_text=json.dumps({'variants': []}),
@@ -183,6 +202,8 @@ class PracticeAiTests(unittest.TestCase):
         openai_class.return_value = client
 
         with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key'}):
+            os.environ.pop('PRACTICE_AI_MODEL', None)
+            os.environ.pop('PRACTICE_AI_REASONING_EFFORT', None)
             result = generate_problem_draft(
                 language='Python',
                 runtime_platform=None,
@@ -199,8 +220,10 @@ class PracticeAiTests(unittest.TestCase):
             )
 
         self.assertEqual(result, {'variants': []})
+        self.assertEqual(openai_class.call_args.kwargs['timeout'], GENERATION_TIMEOUT_SECONDS)
         request = client.responses.create.call_args.kwargs
-        self.assertEqual(request['model'], 'gpt-5.6-luna')
+        self.assertEqual(request['model'], 'gpt-6.1-terra')
+        self.assertEqual(request['reasoning'], {'effort': 'low'})
         self.assertEqual(request['text'], {'format': {'type': 'json_object'}})
         self.assertIn('Sink까지 전달되는 값의 유입 라인만', request['input'])
         self.assertIn('answers 배열의 첫 번째 빈칸', request['input'])
@@ -209,6 +232,16 @@ class PracticeAiTests(unittest.TestCase):
         self.assertIn('고정 문자열이 필요하면 별도의 이름 있는 상수', request['input'])
         self.assertIn('문제 파일은 최대 5개', request['input'])
         self.assertIn('requirements.txt', request['input'])
+        self.assertIn('lineselection, secureblank', request['input'])
+
+    def test_resolves_model_and_reasoning_effort_from_environment(self):
+        with patch.dict('os.environ', {'PRACTICE_AI_MODEL': 'gpt-6.1-custom', 'PRACTICE_AI_REASONING_EFFORT': 'medium'}):
+            self.assertEqual(resolve_practice_ai_model(), 'gpt-6.1-custom')
+            self.assertEqual(resolve_practice_reasoning_effort(), 'medium')
+
+        with patch.dict('os.environ', {'PRACTICE_AI_MODEL': '   ', 'PRACTICE_AI_REASONING_EFFORT': 'invalid'}):
+            self.assertEqual(resolve_practice_ai_model(), DEFAULT_PRACTICE_AI_MODEL)
+            self.assertEqual(resolve_practice_reasoning_effort(), 'low')
 
     @patch('services.practice_ai.collect_research_context', return_value='연구노트 내용')
     @patch('services.practice_ai.OpenAI')
@@ -322,9 +355,14 @@ class PracticeAiTests(unittest.TestCase):
             (root / 'Experiments' / 'week10' / 'summary.md').write_text('솔트 해시 관련 실험 요약', encoding='utf-8')
 
             with patch.dict('os.environ', {'RESEARCH_NOTES_PATH': str(root)}):
-                latest_ctx = collect_research_context('보안기능', '솔트 없이 일방향 해시 함수 사용', 'latest')
+                latest_ctx, referenced_notes = collect_research_context_with_metadata(
+                    '보안기능', '솔트 없이 일방향 해시 함수 사용', 'latest',
+                )
                 all_ctx = collect_research_context('보안기능', '솔트 없이 일방향 해시 함수 사용', 'all')
 
+            self.assertEqual(referenced_notes[0], 'Prompts/03_SECOLAB_문제_출제_검수_통합_가이드.md')
+            self.assertIn('Notes/32_연구노트.txt', referenced_notes)
+            self.assertIn('Experiments/week10/summary.md', referenced_notes)
             self.assertIn('### Prompts/03_SECOLAB_문제_출제_검수_통합_가이드.md', latest_ctx)
             self.assertNotIn('01_파이썬_SECOLAB_문제_출제_가이드_01.txt', latest_ctx)
             self.assertNotIn('v02_generator_vulnerable_code.txt', latest_ctx)

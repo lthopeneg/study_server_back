@@ -10,6 +10,12 @@ from services.generation_cancel import raise_if_cancelled
 
 
 TEXT_EXTENSIONS = {'.md', '.txt'}
+DEFAULT_PRACTICE_AI_MODEL = 'gpt-6.1-terra'
+ALLOWED_REASONING_EFFORTS = {'none', 'minimal', 'low', 'medium', 'high'}
+DEFAULT_PRACTICE_REASONING_EFFORT = 'low'
+SCENARIO_TIMEOUT_SECONDS = 60.0
+GENERATION_TIMEOUT_SECONDS = 120.0
+REVIEW_TIMEOUT_SECONDS = 90.0
 MAX_REFERENCE_CHARS = 30_000
 MAX_GUIDE_CHARS = 16_000
 MAX_REFERENCE_FILE_BYTES = 1_000_000
@@ -28,6 +34,18 @@ SCENARIO_DOMAINS = (
     '교통 운영 기관의 신호 장비 및 운행 정보 처리 업무',
     '연구기관의 실험 장비 데이터 수집 및 분석 업무',
 )
+
+
+def resolve_practice_ai_model():
+    configured = (os.getenv('PRACTICE_AI_MODEL') or '').strip()
+    return configured or DEFAULT_PRACTICE_AI_MODEL
+
+
+def resolve_practice_reasoning_effort():
+    configured = (os.getenv('PRACTICE_AI_REASONING_EFFORT') or '').strip().lower()
+    if configured in ALLOWED_REASONING_EFFORTS:
+        return configured
+    return DEFAULT_PRACTICE_REASONING_EFFORT
 
 
 def _apply_blank_target_rule(extra_request, target_blank_count):
@@ -96,7 +114,7 @@ def _is_legacy_prompt_guide(relative):
     return relative.startswith('Prompts/') and relative != PRIMARY_GUIDE_PATH
 
 
-def collect_research_context(major_topic, minor_topic, scope):
+def collect_research_context_with_metadata(major_topic, minor_topic, scope):
     root = _research_root()
     if not root.is_dir():
         raise RuntimeError('연구노트 폴더를 찾을 수 없습니다.')
@@ -189,6 +207,7 @@ def collect_research_context(major_topic, minor_topic, scope):
         raise RuntimeError('선택한 주제와 관련된 연구노트를 찾을 수 없습니다.')
 
     sections = []
+    referenced_notes = []
     used = 0
     for relative, content, max_chars in selected:
         remaining = MAX_REFERENCE_CHARS - used
@@ -197,14 +216,24 @@ def collect_research_context(major_topic, minor_topic, scope):
         cap = min(remaining, max_chars) if max_chars is not None else remaining
         excerpt = content[:cap]
         sections.append(f'### {relative}\n{excerpt}')
+        referenced_notes.append(relative)
         used += len(excerpt)
-    return '\n\n'.join(sections)
+    return '\n\n'.join(sections), referenced_notes
+
+
+def collect_research_context(major_topic, minor_topic, scope):
+    context, _ = collect_research_context_with_metadata(major_topic, minor_topic, scope)
+    return context
 
 
 def _build_prompt(*, language, runtime_platform, project_type, major_topic, minor_topic, difficulty, minimum_files, target_blank_count, scenario, extra_request, research_context):
     extension = '.py' if language == 'Python' else '.cs'
     platform_condition = ''
-    if language == 'C#':
+    if language == 'Python':
+        platform_condition = '''\n- 실행 환경: Flask 기반 Python 웹 애플리케이션
+- 1유형과 2유형 모두 Flask 웹 진입점(`Flask(__name__)` 또는 `create_app`)과 실제 라우트를 포함합니다.
+- 1유형과 2유형 모두 `requirements.txt` 파일을 포함하고 Flask 및 필요한 의존성을 명시합니다.'''
+    elif language == 'C#':
         platform_labels = {'dotnet': '.NET', 'dotnet_framework': '.NET Framework'}
         project_labels = {
             'console': 'Console',
@@ -282,7 +311,7 @@ line_selection:
 - 각 구간 제목은 `- 문제에 맞는 설명 제목 (Source)`와 같은 형식으로 작성합니다.
 - 제목 다음에는 풀이 방향을 설명하고 마지막 줄에 `정답 라인 수: N개`를 작성합니다.
 - N은 해당 role로 반환한 실제 정답 개수와 정확히 일치해야 하며 각 역할은 최소 1개여야 합니다.
-- 힌트로 정답 파일명, 함수명, 정확한 라인 번호를 직접 노출하지 않습니다.
+- 힌트로 정답 파일명, 함수명, 정확한 라인 번호, 소주제명 또는 취약점명을 직접 노출하지 않습니다.
 
 [1유형 힌트 형식 예시]
 - 외부 검색 조건 데이터 유입 지점 (Source)
@@ -311,7 +340,9 @@ secure_blank:
 {blank_answer_rule}
 - 여러 토큰으로 이루어진 표현식이나 코드 한 줄 전체를 정답으로 만들지 않습니다.
 - 복수 정답이 가능한 빈칸은 피합니다.
-- 각 빈칸의 hint에는 그 빈칸이 담당하는 보안 목적, 호출 관계, 필요한 코드 요소의 종류를 구체적으로 설명합니다.
+- 서로 다른 빈칸에 동일한 식별자를 중복 정답으로 사용하지 않습니다.
+- 바로 인접한 줄(±2줄)에 선언된 상수나 변수를 그대로 복사해 넣는 빈칸과 연속된 줄에 연달아 배치한 빈칸은 피합니다.
+- 각 빈칸의 hint에는 그 빈칸이 담당하는 보안 목적, 호출 관계, 필요한 코드 요소의 종류를 구체적으로 설명하며, 예시 템플릿 문구나 일반 오류 문구를 그대로 복사하지 않습니다.
 - hint는 한 번 오답을 제출한 학습자가 정답을 충분히 유추할 수 있을 정도로 쉽게 작성하되 정답 문자열 자체는 포함하지 않습니다.
 - hint에서 정확한 정답, 정답이 포함된 코드 한 줄 전체 또는 단순히 정답을 철자만 바꾼 표현을 노출하지 않습니다.
 - 파일별 빈칸 순서와 제목은 서버가 실제 코드 위치를 기준으로 조립하므로 answer의 hint에는 제목 없이 설명만 작성합니다.
@@ -323,7 +354,8 @@ secure_blank:
 
 [공통 규칙]
 - 파일명은 영문, 숫자, 점, 밑줄, 하이픈만 사용하고 경로는 사용하지 않습니다.
-- 파일명이나 주석에 vulnerable, secure, answer처럼 정답을 유도하는 표현을 쓰지 않습니다.
+- 파일명이나 주석에 vulnerable, secure, answer, lineselection, secureblank처럼 정답이나 문제 유형을 노출하는 표현을 쓰지 않습니다.
+- 지원 파일(Python의 requirements.txt, C#의 .csproj·packages.config·Web.config)을 제외한 1유형과 2유형의 문제 파일명 목록은 동일하게 맞춥니다.
 - 관리자 시나리오가 지정된 경우 원문을 그대로 복사하지 말고, 서비스의 목적과 데이터 처리 흐름을 학습자가 이해할 수 있도록 자연스럽게 재구성한 한글 주석을 line_selection과 secure_blank 양쪽 코드에 포함합니다.
 - 시나리오 주석은 각 유형의 주요 소스 파일에서 관련 코드 가까이에 배치하되, 취약점 위치·정답 라인·빈칸 정답을 직접 알려주거나 코드 실행을 방해하지 않게 합니다.
 - 관리자 시나리오가 지정되지 않았다면 시나리오를 임의로 장황하게 만들어 주석을 채우지 않습니다.
@@ -360,23 +392,28 @@ def _create_response(client, cancel_event=None, **request_options):
         return stream.get_final_response()
 
 
-def generate_problem_draft(cancel_event=None, **conditions):
+def generate_problem_draft(cancel_event=None, research_context=None, **conditions):
     api_key = os.getenv('OPENAI_API_KEY')
     if not api_key:
         raise RuntimeError('OPENAI_API_KEY가 설정되지 않았습니다.')
 
-    context = collect_research_context(
-        conditions['major_topic'], conditions['minor_topic'], conditions['reference_scope'],
+    context = (
+        research_context
+        if research_context is not None
+        else collect_research_context(
+            conditions['major_topic'], conditions['minor_topic'], conditions['reference_scope'],
+        )
     )
     prompt = _build_prompt(
         research_context=context,
         **{key: value for key, value in conditions.items() if key not in {'reference_scope', 'model'}},
     )
-    client = OpenAI(api_key=api_key, timeout=45.0)
+    client = OpenAI(api_key=api_key, timeout=GENERATION_TIMEOUT_SECONDS)
     response = _create_response(
         client,
         cancel_event,
-        model=conditions['model'],
+        model=resolve_practice_ai_model(),
+        reasoning={'effort': resolve_practice_reasoning_effort()},
         instructions='사용자가 지정한 JSON 형식만 반환하는 시큐어코딩 문제 출제자입니다.',
         input=prompt,
         text={'format': {'type': 'json_object'}},
@@ -392,13 +429,17 @@ def generate_problem_draft(cancel_event=None, **conditions):
     return result
 
 
-def generate_scenario_draft(**conditions):
+def generate_scenario_draft(research_context=None, **conditions):
     api_key = os.getenv('OPENAI_API_KEY')
     if not api_key:
         raise RuntimeError('OPENAI_API_KEY가 설정되지 않았습니다.')
 
-    context = collect_research_context(
-        conditions['major_topic'], conditions['minor_topic'], conditions['reference_scope'],
+    context = (
+        research_context
+        if research_context is not None
+        else collect_research_context(
+            conditions['major_topic'], conditions['minor_topic'], conditions['reference_scope'],
+        )
     )
     language_environment = (
         'Python의 일반적인 서버 또는 백엔드 환경'
@@ -440,9 +481,10 @@ def generate_scenario_draft(**conditions):
 {context}
 [연구노트 참고자료 끝]
 '''
-    client = OpenAI(api_key=api_key, timeout=45.0)
+    client = OpenAI(api_key=api_key, timeout=SCENARIO_TIMEOUT_SECONDS)
     response = client.responses.create(
-        model=conditions['model'],
+        model=resolve_practice_ai_model(),
+        reasoning={'effort': resolve_practice_reasoning_effort()},
         instructions='선택 조건과 참고자료를 바탕으로 시큐어코딩 문제의 시나리오와 제작 조건을 작성하고 JSON만 반환합니다.',
         input=prompt,
         text={'format': {'type': 'json_object'}},
@@ -488,6 +530,10 @@ def repair_problem_draft(generated, validation_error, cancel_event=None, **condi
 [수정 규칙]
 - 지원 파일을 제외한 문제 파일이 5개를 초과하면 역할이 겹치는 파일을 합쳐 5개 이하로 줄입니다.
 - 실패 원인을 해결하는 데 필요한 부분만 수정하되 두 문제 유형의 시나리오, 파일명, 변수명과 흐름은 최대한 유지합니다.
+- 파일명에는 vulnerable, secure, answer, lineselection, secureblank 같은 금지 단어를 사용하지 않으며, 지원 파일을 제외한 1유형과 2유형의 문제 파일 목록을 동일하게 맞춥니다.
+- line_selection의 힌트에는 소주제명이나 취약점명을 직접 노출하지 않습니다.
+- Python 문제라면 1유형과 2유형 모두 Flask 웹 진입점과 `requirements.txt`를 유지합니다.
+- secure_blank에서는 서로 다른 빈칸에 동일한 식별자를 중복 정답으로 사용하지 않고, 예시 템플릿 힌트 문구를 남기지 않습니다.
 - line_selection의 Source, Validation Failure, Sink 정답과 힌트 개수를 수정된 코드에 맞춰 다시 계산합니다.
 - line_selection에서 Sink까지 도달하지 않는 요청 필드, 단순 형 변환·인코딩·변수 대입은 정답에서 제거합니다. 실제 취약 데이터 흐름에 필요한 라인만 유지합니다.
 - secure_blank의 모든 ____ 위치, 정답, 개별 힌트를 수정된 코드에 맞춰 다시 계산합니다.
@@ -501,11 +547,12 @@ def repair_problem_draft(generated, validation_error, cancel_event=None, **condi
 [기존 JSON]
 {json.dumps(generated, ensure_ascii=False)}
 '''
-    client = OpenAI(api_key=api_key, timeout=45.0)
+    client = OpenAI(api_key=api_key, timeout=GENERATION_TIMEOUT_SECONDS)
     response = _create_response(
         client,
         cancel_event,
-        model=conditions['model'],
+        model=resolve_practice_ai_model(),
+        reasoning={'effort': resolve_practice_reasoning_effort()},
         instructions='검증 실패 원인을 정확히 수정하고 전체 JSON만 반환하는 시큐어코딩 문제 교정자입니다.',
         input=repair_prompt,
         text={'format': {'type': 'json_object'}},
@@ -538,9 +585,10 @@ def review_problem_draft(generated, cancel_event=None, **conditions):
 - 2유형 각 빈칸에 대해 힌트를 보지 않고 코드만 보았을 때 정상 기능과 보안 목적을 동일하게 충족하는 대체 식별자(예: 동등한 API·교환 가능한 상수)가 존재하면 복수 정답 결함으로 판정합니다.
 - 2유형 answers 배열의 첫 번째 빈칸이 특정 이름을 기계적으로 고정한 것이 아니라, 해당 문제에서 취약점을 실제로 차단하는 가장 핵심적인 함수·메서드·조건 요소인지 확인합니다.
 - 나머지 빈칸도 보안 조치를 완성하는 의미가 있는지 확인하고, 목표 개수를 채우기 위한 일반 처리 함수나 임의 변수명은 부적절한 빈칸으로 판단합니다.
-- 1유형과 2유형의 파일명, 클래스·함수·변수 및 시나리오 흐름 일관성
-- 빈칸이 보안 학습에 직접 필요하며 다른 코드에서 답이 지나치게 노출되지 않는지 여부
-- 힌트가 정답을 직접 노출하지 않으면서 충분히 유추 가능한지 여부
+- 1유형과 2유형의 파일명, 클래스·함수·변수 및 시나리오 흐름 일관성(파일명에 문제 유형명 노출 여부 포함)
+- 1유형 힌트에 소주제·취약점명이 직접 노출되지 않았는지 여부
+- 빈칸이 보안 학습에 직접 필요하며 상수 복사·인접 줄 자기 노출·연속 빈칸·동일 식별자 중복 빈칸이 아닌지 여부
+- 힌트가 정답을 직접 노출하지 않으면서 충분히 유추 가능하고 기본 템플릿 오류 문구가 남아 있지 않은지 여부
 
 [판정 규칙]
 - blocking_issues에는 관련 없는 1유형 정답, 실제 데이터 흐름의 정답 누락, 핵심 보안 조치가 아닌 첫 번째 빈칸, 목표 수를 채우기 위한 무의미한 빈칸, 취약점 미해결, 실행 불가능한 핵심 코드를 작성합니다.
@@ -553,11 +601,12 @@ def review_problem_draft(generated, cancel_event=None, **conditions):
 [검수 대상 JSON]
 {json.dumps(generated, ensure_ascii=False)}
 '''
-    client = OpenAI(api_key=api_key, timeout=45.0)
+    client = OpenAI(api_key=api_key, timeout=REVIEW_TIMEOUT_SECONDS)
     response = _create_response(
         client,
         cancel_event,
-        model=conditions['model'],
+        model=resolve_practice_ai_model(),
+        reasoning={'effort': resolve_practice_reasoning_effort()},
         instructions='시큐어코딩 문제의 보안 정확성과 정답 완전성을 독립 검수하고 JSON만 반환합니다.',
         input=review_prompt,
         text={'format': {'type': 'json_object'}},
