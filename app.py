@@ -36,7 +36,9 @@ app.config["JWT_SECRET_KEY"] = os.environ["JWT_SECRET_KEY"]
 app.config["JWT_TOKEN_LOCATION"] = ["cookies"]
 is_production = os.getenv("APP_ENV", "development").strip().lower() == "production"
 if is_production:
-    # 운영 백엔드는 외부에 직접 노출되지 않고 Caddy 한 단계를 통해서만 접근합니다.
+    # 운영 백엔드는 외부에 직접 노출되지 않고 Caddy를 통해서만 접근합니다.
+    # Cloudflare 프록시(주황 구름) 경유 시에도 Caddy의 trusted_proxies + client_ip_headers로
+    # 검증된 단일 클라이언트 IP를 X-Forwarded-For로 전달받아 x_for=1을 유지합니다.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 app.config["JWT_COOKIE_SECURE"] = parse_boolean_setting(
     os.getenv("JWT_COOKIE_SECURE"), is_production,
@@ -70,7 +72,7 @@ app.config['MAIL_USE_TLS'] = True
 app.config['MAIL_USERNAME'] = os.getenv("MAIL_USERNAME")
 app.config['MAIL_PASSWORD'] = os.getenv("MAIL_PASSWORD")
 app.config['SIGNUP_APPROVAL_EMAIL'] = os.getenv("SIGNUP_APPROVAL_EMAIL", app.config['MAIL_USERNAME'])
-app.config['PUBLIC_FRONTEND_URL'] = os.getenv('PUBLIC_FRONTEND_URL', 'https://scspace.duckdns.org').rstrip('/')
+app.config['PUBLIC_FRONTEND_URL'] = os.getenv('PUBLIC_FRONTEND_URL', 'https://study.opegdev.com').rstrip('/')
 app.config['RATELIMIT_STORAGE_URI'] = os.getenv(
     'RATELIMIT_STORAGE_URI',
     'redis://study-rate-limit:6379/0' if is_production else 'memory://',
