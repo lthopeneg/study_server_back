@@ -1,6 +1,6 @@
 # 운영 진입점과 컨테이너 구성
 
-- 공식 주소: `https://scspace.duckdns.org`
+- 공식 주소: `https://study.opegdev.com` (Cloudflare 프록시 경유, 구 `https://scspace.duckdns.org`는 `301` 영구 리디렉션 유지)
 - Caddy 컨테이너: `study-caddy`; 호스트 TCP 80/443과 UDP 443 공개
 - 프론트엔드: `study-front-app:80`; 외부 포트 미공개
 - 백엔드: `study-back-app:5000`; 외부 포트 미공개
@@ -15,9 +15,20 @@ GitHub Actions는 배포할 때 `study-network`를 확인하고 새 애플리케
 예약 뉴스 파이프라인은 공용 GitHub 실행기에서 사설 MySQL로 직접 연결하지 않습니다. GitHub Actions가 앱 서버에 SSH로 접속한 뒤 DB 접근 권한이 있는 `study-back-app` 컨테이너 안에서 수집과 AI 생성을 실행합니다. 따라서 뉴스 작업에는 배포 워크플로와 동일한 `SS_HOST`, `SS_USERNAME`, `SS_KEY` Repository Secret이 필요합니다.
 
 백엔드 컨테이너는 `APP_ENV=production`, `JWT_COOKIE_SECURE=true`,
-`JWT_COOKIE_CSRF_PROTECT=true`, `CORS_ORIGINS=https://scspace.duckdns.org`로 실행합니다.
+`JWT_COOKIE_CSRF_PROTECT=true`, `CORS_ORIGINS=https://study.opegdev.com`,
+`PUBLIC_FRONTEND_URL=https://study.opegdev.com`로 실행합니다.
 프론트엔드는 같은 출처의 `/api`를 사용하고 변경 요청에 CSRF 헤더를 자동으로 전송합니다.
 HTTPS 프록시 없이 Secure 쿠키 설정을 먼저 적용하면 브라우저가 인증 쿠키를 전송하지 않습니다.
+
+## Cloudflare 프록시(주황 구름) 연동 주의사항
+
+- Cloudflare DNS에서 `study` A 레코드만 앱 서버 공인 IP로 지정하고, 루트 도메인(`opegdev.com`)의 Cloudflare Email Routing용 MX·SPF TXT 레코드는 유지합니다.
+- Cloudflare SSL/TLS 암호화 모드는 반드시 `Full (strict)`를 사용합니다(`Flexible`은 HTTP→HTTPS 리디렉션 루프를 유발합니다). Caddy의 `study.opegdev.com` 블록에는 Cloudflare Origin Certificate 또는 유효한 TLS 인증서를 적용합니다.
+- 실제 클라이언트 IP 복원(요청 제한·감사 로그·로그인 이상 탐지)을 위해 Caddy 전역 `servers` 블록에 Cloudflare IP 대역 `trusted_proxies static ...`과 `client_ip_headers CF-Connecting-IP`를 설정하고, 백엔드 `reverse_proxy`에 `header_up X-Forwarded-For {client_ip}`를 적용합니다. 백엔드 Flask `ProxyFix(x_for=1)`는 변경하지 않아 비신뢰 직접 접속의 헤더 위조를 방지합니다.
+- **남은 운영 위험**:
+  - Cloudflare 프록시(무료/일반 플랜)는 원본 서버가 100초 안에 응답 헤더를 보내지 못하면 `HTTP 524`로 연결을 종료합니다. 다단계 AI 문제 생성(`POST /api/practice/problems/generate`)이 100초를 초과하면 Gunicorn `--timeout 300` 설정과 무관하게 524가 발생할 수 있습니다.
+  - Cloudflare의 Bot Fight Mode 또는 Managed Challenge가 GitHub Actions 배포 검증 `curl`을 차단(403)할 수 있으므로 배포 후 검증 응답을 확인합니다.
+  - 기존 `scspace.duckdns.org` 리디렉션이 유지되는 동안 앱 서버 443 포트는 여전히 인터넷에 열려 있으므로, 구 도메인 종료 시 Oracle Cloud NSG에서 TCP 443 인바운드를 Cloudflare IP 대역으로 축소하는 것을 권장합니다.
 
 기본 상태 확인:
 

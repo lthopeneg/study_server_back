@@ -100,8 +100,8 @@ jobs:
               -e APP_REVISION=${{ github.sha }} \
               -e JWT_COOKIE_SECURE=true \
               -e JWT_COOKIE_CSRF_PROTECT=true \
-              -e CORS_ORIGINS=https://scspace.duckdns.org \
-              -e PUBLIC_FRONTEND_URL=https://scspace.duckdns.org \
+              -e CORS_ORIGINS=https://study.opegdev.com \
+              -e PUBLIC_FRONTEND_URL=https://study.opegdev.com \
               -e RATELIMIT_STORAGE_URI=redis://study-rate-limit:6379/0 \
               -e GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }} \
               -e OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }} \
@@ -120,7 +120,7 @@ jobs:
             VERIFIED=false
             while [ "$ATTEMPT" -lt 12 ]; do
               ATTEMPT=$((ATTEMPT + 1))
-              if RESPONSE="$(curl -fsS --max-time 5 https://scspace.duckdns.org/api/health 2>/dev/null)" \
+              if RESPONSE="$(curl -fsS --max-time 5 https://study.opegdev.com/api/health 2>/dev/null)" \
                 && printf '%s' "$RESPONSE" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' \
                 && printf '%s' "$RESPONSE" | grep -Eq '"revision"[[:space:]]*:[[:space:]]*"${{ github.sha }}"'; then
                 VERIFIED=true
@@ -131,5 +131,5 @@ jobs:
             test "$VERIFIED" = true
 
             # 인증이 필요한 핵심 API는 익명 요청에 401을 반환해야 합니다.
-            test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 https://scspace.duckdns.org/api/check-auth)" = 401
-            test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 https://scspace.duckdns.org/api/notes/resources/summary)" = 401
+            test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 https://study.opegdev.com/api/check-auth)" = 401
+            test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 https://study.opegdev.com/api/notes/resources/summary)" = 401

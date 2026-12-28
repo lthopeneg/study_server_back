@@ -18,7 +18,7 @@ class SignupApprovalTestCase(unittest.TestCase):
             SQLALCHEMY_DATABASE_URI='sqlite://', SQLALCHEMY_TRACK_MODIFICATIONS=False,
             JWT_SECRET_KEY='test-secret-for-signup-approval-32-bytes', RATELIMIT_ENABLED=False,
             MAIL_USERNAME='sender@example.com', SIGNUP_APPROVAL_EMAIL='admin@example.com',
-            PUBLIC_FRONTEND_URL='https://scspace.duckdns.org',
+            PUBLIC_FRONTEND_URL='https://study.opegdev.com',
         )
         db.init_app(self.app); jwt.init_app(self.app); limiter.init_app(self.app)
         self.app.register_blueprint(auth_bp)

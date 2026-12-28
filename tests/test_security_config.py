@@ -37,8 +37,8 @@ class SecurityConfigTestCase(unittest.TestCase):
 
     def test_normalizes_configured_cors_origins(self):
         self.assertEqual(
-            parse_cors_origins('https://scspace.duckdns.org/, http://localhost:5173'),
-            ['https://scspace.duckdns.org', 'http://localhost:5173'],
+            parse_cors_origins('https://study.opegdev.com/, http://localhost:5173'),
+            ['https://study.opegdev.com', 'http://localhost:5173'],
         )
 
     def test_rejects_wildcard_cors_with_credentials(self):
